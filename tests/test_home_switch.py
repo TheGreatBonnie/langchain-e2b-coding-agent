@@ -177,6 +177,26 @@ async def test_home_wordmark_falls_back_to_plain_on_narrow_terminal():
 
 
 @pytest.mark.asyncio
+async def test_home_has_no_lists_under_prompt():
+    """Checks/examples lists removed from home; model line + hints remain."""
+    from textual.widgets import Static
+
+    app = OperatorConsole(_factory, env=ENV, start_home=True)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        texts = [
+            _static_text(w)
+            for w in app.screen.query(Static)
+        ]
+        joined = "\n".join(texts)
+        assert "•" not in joined  # no example bullets
+        assert "✓" not in joined and "✗" not in joined  # no preflight check list
+        assert "E2B_API_KEY" not in joined
+        assert "model:" in joined  # model line under input retained
+        assert "enter run" in joined  # hints line retained
+
+
+@pytest.mark.asyncio
 async def test_default_cli_task_does_not_skip_home():
     """Regression: `python -m console` with no task must show home, even
     though __main__ prefills the default explore task as initial_task."""

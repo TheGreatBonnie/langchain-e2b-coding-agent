@@ -78,11 +78,6 @@ class HomeScreen(Screen):
                 classes="muted", id="home-model",
             )
             yield Static("", id="home-catalog")
-            for c in self.checks:
-                marker = "✓" if c.ok else "✗"
-                yield Static(f"{marker} {c.label}  {c.detail}", classes="muted")
-            for example in self.examples:
-                yield Static(f"• {example}", classes="muted")
             yield Static(
                 "enter run · /model switch model · esc skip · ctrl+q quit",
                 classes="muted",
