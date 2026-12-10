@@ -153,7 +153,8 @@ def _static_texts(app):
         for attr in ("renderable", "_renderable", "content", "_content"):
             val = getattr(w, attr, None)
             if val is not None:
-                texts.append(str(val))
+                code = getattr(val, "code", None)  # rich Syntax preview panels
+                texts.append(code if isinstance(code, str) else str(val))
                 break
     return texts
 
