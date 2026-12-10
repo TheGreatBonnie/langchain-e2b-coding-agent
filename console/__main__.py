@@ -98,10 +98,11 @@ def main() -> None:
         load_dotenv(dotenv_path)
 
     parser = argparse.ArgumentParser(prog="console")
-    parser.add_argument("task", nargs="*", default=["Explore the current codebase and suggest improvements"])
+    parser.add_argument("task", nargs="*", default=None)
     parser.add_argument("--demo", action="store_true")
     args = parser.parse_args()
-    task = " ".join(args.task)
+    supplied_task = " ".join(args.task) if args.task else ""
+    task = supplied_task or "Explore the current codebase and suggest improvements"
 
     specs = discover(os.environ)
     default = DEFAULT_ALIAS if DEFAULT_ALIAS in specs else next(iter(specs), DEFAULT_ALIAS)
@@ -128,7 +129,8 @@ def main() -> None:
     try:
         OperatorConsole(factory, demo=args.demo, first_run=first_run,
                         model_selection=selection, initial_task=task,
-                        start_home=not args.demo).run()
+                        start_home=not args.demo,
+                        initial_task_explicit=bool(supplied_task)).run()
     finally:
         lease.close()
 

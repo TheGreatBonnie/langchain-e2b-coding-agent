@@ -70,3 +70,41 @@ async def test_default_no_home_legacy_main_screen():
     async with app.run_test(size=(120, 40)) as pilot:
         assert not isinstance(app.screen, HomeScreen)
         assert app.query_one("#input") is not None
+
+
+@pytest.mark.asyncio
+async def test_default_cli_task_does_not_skip_home():
+    """Regression: `python -m console` with no task must show home, even
+    though __main__ prefills the default explore task as initial_task."""
+    app = OperatorConsole(
+        _factory, env=ENV, start_home=True,
+        initial_task="Explore the current codebase and suggest improvements",
+        initial_task_explicit=False)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, HomeScreen)
+
+
+def test_main_marks_initial_task_explicit_only_when_supplied(monkeypatch):
+    import sys
+    import console.__main__ as entry
+
+    captured = {}
+
+    class FakeConsole:
+        def __init__(self, factory, **kwargs):
+            captured.update(kwargs)
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr(entry, "OperatorConsole", FakeConsole)
+
+    monkeypatch.setattr(sys, "argv", ["console", "--demo"])
+    entry.main()
+    assert captured["initial_task_explicit"] is False
+
+    monkeypatch.setattr(sys, "argv", ["console", "--demo", "explicit task"])
+    entry.main()
+    assert captured["initial_task_explicit"] is True
+    assert captured["initial_task"] == "explicit task"

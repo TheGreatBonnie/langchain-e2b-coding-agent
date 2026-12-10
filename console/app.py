@@ -95,13 +95,17 @@ class OperatorConsole(App):
                  demo: bool = False, first_run: bool = False,
                  env: Mapping[str, str] | None = None,
                  model_selection: ModelSelection | None = None,
-                 initial_task: str = "", start_home: bool = False):
+                 initial_task: str = "", start_home: bool = False,
+                 initial_task_explicit: bool | None = None):
         super().__init__()
         import os
         self.runner_factory = runner_factory
         self.demo = demo
         self.first_run = first_run
         self.initial_task = initial_task
+        # Whether the user actually supplied initial_task (vs the CLI default
+        # task prefill): an explicit task skips home; the default must not.
+        self._initial_explicit = bool(initial_task) if initial_task_explicit is None else initial_task_explicit
         self.preflight_checks: list[Check] = []
         self.missing_checks: list[Check] = []
         self.missing_labels: list[str] = []
@@ -132,7 +136,7 @@ class OperatorConsole(App):
     def get_default_screen(self) -> Screen:
         """Home-as-root: home is the first screen (main with an initial task)."""
         if self.start_home and not self.demo:
-            return self._main_screen if self.initial_task else self._home_screen
+            return self._main_screen if self._initial_explicit else self._home_screen
         return super().get_default_screen()
 
     def _get_dom_base(self):
