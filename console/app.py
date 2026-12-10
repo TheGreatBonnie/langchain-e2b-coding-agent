@@ -7,6 +7,7 @@ from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.message import Message as TMessage
 from textual.widgets import Footer, Header, Input, TabbedContent, TabPane
+from textual.screen import Screen
 
 from console import commands
 from console.controller import AgentController
@@ -22,6 +23,7 @@ from console.runner import SessionRunner
 from console.widgets.approval import ApprovalScreen
 from console.widgets.chat_pane import ChatPane
 from console.widgets.diff_pane import DiffPane
+from console.widgets.home import HomeScreen
 from console.widgets.input_pane import InputPane
 from console.widgets.model_select import ModelSelectScreen
 from console.widgets.plan import PlanPane
@@ -31,6 +33,50 @@ from console.widgets.welcome import FirstRunScreen
 
 EXAMPLES = ["Write tests for main.py", "Fix the off-by-one in pagination",
             "Use task(researcher) to study async SQLAlchemy"]
+
+
+def _main_layout():
+    """Main console layout, shared by the default screen and ConsoleScreen."""
+    yield Header()
+    yield StatusBar()
+    with Horizontal(id="main"):
+        yield ChatPane()
+        with Vertical(id="right"):
+            yield ToolLogPane()
+            with TabbedContent():
+                with TabPane("Plan", id="plan"):
+                    yield PlanPane()
+                with TabPane("Diff", id="diff"):
+                    yield DiffPane()
+    yield InputPane()
+    yield Footer()
+
+
+class ConsoleScreen(Screen):
+    """The main operator console as a switchable screen (home → main flow)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        # Seed a dummy result callback: switch_screen unconditionally pops
+        # one from the outgoing screen, and the default screen never gets
+        # one pushed by Textual (8.2.8). Without this, main -> home fails.
+        from textual.screen import ResultCallback
+        self._result_callbacks.append(ResultCallback(self, None, None))
+
+    def compose(self) -> ComposeResult:
+        yield from _main_layout()
+
+    def on_mount(self) -> None:
+        self.app._setup_main_screen(self)
+        pending = getattr(self.app, "_pending_home_task", None)
+        if pending is not None:
+            self.app._pending_home_task = None
+            pane = self.query_one(InputPane)
+            if pending:
+                pane.value = pending
+                self.app.action_submit_task(pane)
+            else:
+                pane.focus()
 
 
 class AgentEventMessage(TMessage):
@@ -49,7 +95,7 @@ class OperatorConsole(App):
                  demo: bool = False, first_run: bool = False,
                  env: Mapping[str, str] | None = None,
                  model_selection: ModelSelection | None = None,
-                 initial_task: str = ""):
+                 initial_task: str = "", start_home: bool = False):
         super().__init__()
         import os
         self.runner_factory = runner_factory
@@ -72,40 +118,77 @@ class OperatorConsole(App):
         self.controller = AgentController(runner_factory)
         self.sandbox_id: str | None = None
         self.connected = False
+        self.start_home = start_home
+        self._via_home = False
+        self._pending_home_task: str | None = None
+        self._main_setup_done = False
+        self._main_screen = ConsoleScreen()
+        self._home_screen = HomeScreen(self.preflight_checks, self.current_alias, EXAMPLES)
 
     @property
     def current_alias(self) -> str:
         return self.selection.alias
 
+    def get_default_screen(self) -> Screen:
+        """Home-as-root: home is the first screen (main with an initial task)."""
+        if self.start_home and not self.demo:
+            return self._main_screen if self.initial_task else self._home_screen
+        return super().get_default_screen()
+
+    def _get_dom_base(self):
+        """App queries must find main-screen widgets (also under modals).
+        Textual's default queries the default screen — with home as default
+        that would miss main entirely, so target the main screen explicitly
+        on the start_home path."""
+        main = getattr(self, "_main_screen", None)
+        if main is not None and self.start_home and not self.demo:
+            return main
+        return super()._get_dom_base()
+
     def compose(self) -> ComposeResult:
-        yield Header()
-        yield StatusBar()
-        with Horizontal(id="main"):
-            yield ChatPane()
-            with Vertical(id="right"):
-                yield ToolLogPane()
-                with TabbedContent():
-                    with TabPane("Plan", id="plan"):
-                        yield PlanPane()
-                    with TabPane("Diff", id="diff"):
-                        yield DiffPane()
-        yield InputPane()
-        yield Footer()
+        # start_home path: the default screen is ConsoleScreen with its own
+        # compose(); yielding main-layout widgets here would leak them into it.
+        if self.start_home and not self.demo:
+            return
+            yield  # pragma: no cover - makes this a generator
+        yield from _main_layout()
 
     def on_mount(self) -> None:
-        self.query_one(StatusBar).update_status(AgentStatus.IDLE, self.current_alias, None, 0, 0)
+        if self.start_home and not self.demo:
+            return  # default screen is home/main; ConsoleScreen.on_mount setups when active
+        self._setup_main_screen()
+
+    def _setup_main_screen(self, screen=None) -> None:
+        """One-time main-screen setup (welcome, preflight notify, prefill).
+
+        `screen` scopes queries to the mounting ConsoleScreen (the app-level
+        active screen may still be HomeScreen during its on_mount)."""
+        if self._main_setup_done:
+            return
+        self._main_setup_done = True
+        q = (screen or self).query_one
+        q(StatusBar).update_status(AgentStatus.IDLE, self.current_alias, None, 0, 0)
         checks = [c for c in check_env(self.env) if c.label == "E2B_API_KEY"] + check_models(self.env)
         self.preflight_checks = checks
         self.missing_checks = [c for c in checks if not c.ok]
         self.missing_labels = missing(checks)
         self.missing = self.missing_labels
-        self.query_one(ChatPane).show_welcome({"checks": checks, "examples": EXAMPLES})
+        q(ChatPane).show_welcome({"checks": checks, "examples": EXAMPLES})
         if self.missing_labels:
             self.notify(f"Missing: {', '.join(self.missing_labels)}", severity="warning")
         if self.initial_task:
-            self.query_one(InputPane).value = self.initial_task
-        if self.first_run and not self.demo:
+            q(InputPane).value = self.initial_task
+        if self.first_run and not self.demo and not self._via_home:
             self.push_screen(FirstRunScreen())
+
+    def _enter_console(self, task: str) -> None:
+        """Home submit/skip: switch root to the main screen (no await — awaiting
+        switch_screen inside the home screen's message handler deadlocks:
+        switch completion removes the home screen, whose pump is blocked in
+        the handler). ConsoleScreen.on_mount performs the pending submit."""
+        self._via_home = True
+        self._pending_home_task = task
+        self.switch_screen(self._main_screen)
 
     def _post(self, event: AgentEvent) -> None:
         self.post_message(AgentEventMessage(event))
@@ -161,8 +244,8 @@ class OperatorConsole(App):
         if getattr(event.input, "id", None) == "input":
             self.action_submit_task()
 
-    def action_submit_task(self) -> None:
-        pane = self.query_one(InputPane)
+    def action_submit_task(self, pane: InputPane | None = None) -> None:
+        pane = pane or self.query_one(InputPane)
         cmd = commands.parse(pane.value, self.controller.status)
         pane.value = ""
         if cmd.kind in ("task", "steer"):

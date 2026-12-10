@@ -18,3 +18,8 @@ ModalScreen { align: center middle; }
 #model-select { padding: 1 2; background: $surface; border: thick $accent; width: 80; max-width: 95%; height: auto; }
 #model-select .title { text-style: bold; }
 #model-options { height: auto; max-height: 12; }
+HomeScreen { align: center middle; }
+#home { width: 80; max-width: 95%; height: auto; padding: 1 2; }
+#home .logo { text-align: center; text-style: bold; color: $accent; margin-bottom: 1; }
+#home .muted { color: $text-muted; }
+#home-input { margin-top: 1; margin-bottom: 1; }

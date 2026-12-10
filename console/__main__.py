@@ -127,7 +127,8 @@ def main() -> None:
                 pass
     try:
         OperatorConsole(factory, demo=args.demo, first_run=first_run,
-                        model_selection=selection, initial_task=task).run()
+                        model_selection=selection, initial_task=task,
+                        start_home=not args.demo).run()
     finally:
         lease.close()
 
