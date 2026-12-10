@@ -202,3 +202,14 @@ def test_handle_diff_is_backend_callback():
     runner.backend._on_diff(DiffProduced(path="x.txt", unified_diff="d"))
     drained = runner._drain_diffs()
     assert len(drained) == 1 and isinstance(drained[0], DiffProduced)
+
+
+def test_real_runner_builds_with_fake_backend():
+    from console.runner import RealRunner
+
+    class FakeSandbox:
+        sandbox_id = "sandbox-1"
+    class FakeBackend:
+        async def aread(self, *a, **k): ...
+    r = RealRunner(model="fake-model", sandbox=FakeSandbox(), backend=FakeBackend(), build_graph=False)
+    assert r.backend is not None

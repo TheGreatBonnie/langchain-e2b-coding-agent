@@ -40,9 +40,27 @@ def main() -> None:
 
 
 def _real_factory(task: str):  # pragma: no cover - requires E2B credentials
-    from coding_agent import create_coding_agent  # noqa: F401  (reuse model/env wiring)
+    from pathlib import Path
+    from dotenv import load_dotenv
+    from e2b import Sandbox as E2BSandbox
+    from langchain_e2b import E2BSandbox as E2BBackend
     from console.runner import RealRunner
-    raise SystemExit("Wire RealRunner here using coding_agent's model/sandbox helpers")
+    from console.sandbox import upload_config, upload_project
+    import coding_agent as ca
+
+    load_dotenv()
+    sandbox = E2BSandbox.create(timeout=3600)
+    backend = E2BBackend(sandbox=sandbox, workdir=ca.REMOTE_HOME)
+    base = Path(ca.__file__).parent
+    upload_config(backend, sandbox, base)
+    upload_project(backend, sandbox, base / "projects")
+    runner = RealRunner(ca.llm, sandbox, backend,
+                        memory=[f"{ca.REMOTE_CONFIG}/AGENTS.md"],
+                        skills=[f"{ca.REMOTE_CONFIG}/skills/"],
+                        tools=[ca.web_search],
+                        subagents=ca.load_subagents(base / "subagents.yaml"))
+    runner._task = task
+    return runner
 
 
 if __name__ == "__main__":
