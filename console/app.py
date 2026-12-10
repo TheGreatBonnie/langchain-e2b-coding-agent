@@ -43,7 +43,9 @@ def _main_layout():
     yield Header()
     yield StatusBar()
     with Horizontal(id="main"):
-        yield ChatPane()
+        with Vertical(id="left"):
+            yield ChatPane()
+            yield InputPane()
         with Vertical(id="right"):
             yield ToolLogPane()
             with TabbedContent():
@@ -51,7 +53,6 @@ def _main_layout():
                     yield PlanPane()
                 with TabPane("Diff", id="diff"):
                     yield DiffPane()
-    yield InputPane()
     yield Footer()
 
 
@@ -89,6 +90,7 @@ class AgentEventMessage(TMessage):
 
 
 class OperatorConsole(App):
+    AUTO_FOCUS = "#input"
     CSS_PATH = ["console.tcss", "theme.tcss"]
     BINDINGS = [("ctrl+enter", "submit_task", "Run"), ("ctrl+c", "cancel_run", "Cancel"),
                 ("ctrl+g", "connect", "Connect"), ("f1", "toggle_help", "Help"),

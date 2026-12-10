@@ -30,6 +30,8 @@ class ChatPane(VerticalScroll):
         self._stream_id: str | None = None
         self._stream_text = ""
         self._activity: str | None = None
+        self._spinner_frame = 0
+        self._spinner_timer = None
 
     def compose(self) -> ComposeResult:
         yield RichLog(id="chat-log", auto_scroll=False, wrap=True, min_width=1)
@@ -58,6 +60,7 @@ class ChatPane(VerticalScroll):
         self._stream_id = None
         self._stream_text = ""
         self._activity = None
+        self._stop_spinner()
         if self.is_mounted:
             self._stream().update("")
 
@@ -104,6 +107,8 @@ class ChatPane(VerticalScroll):
     def add_event(self, event: AgentEvent) -> None:
         if isinstance(event, Message):
             self.clear_welcome()
+            self._activity = None
+            self._stop_spinner()
             self._ensure_blank_line()
             if self._stream_text:
                 # Finalize the streamed buffer exactly once; the completed
@@ -114,16 +119,48 @@ class ChatPane(VerticalScroll):
                 self._log().write(Markdown(event.text))
             self._scroll_bottom()
 
-    def set_activity(self, text: str | None) -> None:
-        """Show a thinking/activity line in the stream strip (when not streaming)."""
-        self._activity = text
-        if self._stream_text or not self.is_mounted:
+    _SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+
+    def _render_activity(self) -> None:
+        if self._activity and not self._stream_text and self.is_mounted:
+            frame = self._SPINNER_FRAMES[self._spinner_frame % len(self._SPINNER_FRAMES)]
+            self._stream().update(Text(f"{frame} {self._activity}", style="dim italic"))
+
+    def _start_spinner(self) -> None:
+        if self._spinner_timer is None and self.is_mounted:
+            self._spinner_timer = self.set_interval(0.1, self._tick_spinner)
+
+    def _stop_spinner(self) -> None:
+        if self._spinner_timer is not None:
+            self._spinner_timer.stop()
+            self._spinner_timer = None
+
+    def _tick_spinner(self) -> None:
+        if not self._activity or self._stream_text:
+            self._stop_spinner()
             return
-        self._stream().update(Text(text, style="dim italic") if text else "")
+        self._spinner_frame += 1
+        self._render_activity()
+
+    def set_activity(self, text: str | None) -> None:
+        """Show an animated thinking/activity line in the stream strip."""
+        self._activity = text
+        if self._stream_text:
+            return
+        if not text:
+            self._stop_spinner()
+            if self.is_mounted:
+                self._stream().update("")
+            return
+        if not self.is_mounted:
+            return
+        self._render_activity()
+        self._start_spinner()
         self._scroll_bottom()
 
     def add_delta(self, event: MessageDelta) -> None:
         self._activity = None
+        self._stop_spinner()
         self.clear_welcome()
         if self._stream_id is not None and self._stream_id != event.id and self._stream_text:
             self._log().write(Markdown(self._stream_text))

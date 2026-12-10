@@ -275,6 +275,65 @@ async def test_tool_log_shows_elapsed():
 
 
 @pytest.mark.asyncio
+async def test_activity_spinner_animates_between_events():
+    """While waiting (no events), the activity strip frames rotate like
+    coding_agent.py's Rich Live spinner."""
+    import asyncio as _asyncio
+
+    from textual.widgets import Static
+
+    gate = _asyncio.Event()
+
+    class GateRunner:
+        async def stream(self):
+            yield AgentStarted("s", "t", "m")
+            await gate.wait()
+            yield AgentFinished("done")
+
+        async def resume(self, decision):
+            if False:
+                yield
+
+        async def cancel(self):
+            pass
+
+    app = OperatorConsole(lambda req: GateRunner(), env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.query_one("#input").value = "hello"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        strip = app.query_one("#chat-stream", Static)
+
+        def strip_text():
+            c = getattr(strip, "_Static__content", "")
+            return getattr(c, "markup", None) or str(c or "")
+
+        first = strip_text()
+        assert "Thinking" in first
+        await _asyncio.sleep(0.35)
+        await pilot.pause()
+        second = strip_text()
+        assert second != first and "Thinking" in second
+        gate.set()
+
+
+@pytest.mark.asyncio
+async def test_input_box_within_chat_column():
+    """Input spans only the chat column width, not the full terminal."""
+    from console.widgets.chat_pane import ChatPane
+
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        inp = app.query_one("#input")
+        chat = app.query_one(ChatPane)
+        assert inp.region.width == chat.region.width
+        assert inp.region.width < 120
+        assert inp.region.x == chat.region.x
+
+
+@pytest.mark.asyncio
 async def test_stream_strip_flows_after_history_not_pinned_bottom():
     """Stream strip sits directly after the last history line (transcript
     flow), not pinned to the pane bottom by a 1fr history log."""
