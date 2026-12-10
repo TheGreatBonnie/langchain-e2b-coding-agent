@@ -7,11 +7,12 @@ ChatPane { width: 1fr; border: round $primary; }
 #right { width: 45%; }
 ToolLogPane { height: 1fr; border: round $primary; }
 TabbedContent { height: 1fr; }
+ModalScreen { align: center middle; }
 #approval { padding: 1 2; background: $surface; border: thick $warning; width: 70; height: auto; }
 #approval .title { text-style: bold; }
 #approval .risk { color: $error; }
 #first-run { padding: 1 2; background: $surface; border: thick $warning; width: 70; height: auto; }
 #first-run .title { text-style: bold; }
-#model-select { padding: 1 2; background: $surface; border: thick $accent; width: 80; height: auto; }
+#model-select { padding: 1 2; background: $surface; border: thick $accent; width: 80; max-width: 95%; height: auto; }
 #model-select .title { text-style: bold; }
 #model-options { height: auto; max-height: 12; }

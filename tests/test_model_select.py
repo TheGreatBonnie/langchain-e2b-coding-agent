@@ -79,3 +79,31 @@ def test_main_loads_dotenv_before_discovering_models(tmp_path, monkeypatch):
     assert captured["model_selection"].alias == "deepseek-flash"
     assert captured["first_run"] is False
     assert captured["demo"] is True
+
+
+@pytest.mark.asyncio
+async def test_picker_is_centered_and_shrinks_on_narrow_terminals():
+    from pathlib import Path
+
+    specs = discover(ENV)
+    css = Path("console/console.tcss").read_text()
+
+    class A(App):
+        CSS = css
+
+        def on_mount(self):
+            self.push_screen(ModelSelectScreen(specs, "deepseek-pro"))
+
+    app = A()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        r = app.screen.query_one("#model-select").region
+        assert r.x == (120 - r.width) // 2
+        assert r.y == (40 - r.height) // 2
+
+    narrow = A()
+    async with narrow.run_test(size=(60, 40)) as pilot:
+        await pilot.pause()
+        r = narrow.screen.query_one("#model-select").region
+        assert r.width <= 57  # max-width: 95% of 60
+        assert r.x == (60 - r.width) // 2
