@@ -32,7 +32,7 @@ class ChatPane(VerticalScroll):
         self._activity: str | None = None
 
     def compose(self) -> ComposeResult:
-        yield RichLog(id="chat-log", auto_scroll=False)
+        yield RichLog(id="chat-log", auto_scroll=False, wrap=True, min_width=1)
         yield Static("", id="chat-stream")
 
     def _scroll_bottom(self) -> None:
@@ -90,7 +90,7 @@ class ChatPane(VerticalScroll):
         def block_line(content_text: str) -> Text:
             content = Text()
             content.append("▌ ", style="bold #ff9f43")
-            content.append(content_text.ljust(max(0, width - 2))[:max(0, width - 2)],
+            content.append(content_text.ljust(max(0, width - 4))[:max(0, width - 4)],
                            style="on #2b2b2b")
             return content
 

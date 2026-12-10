@@ -366,3 +366,25 @@ async def test_panes_have_no_border():
         for widget in (app.query_one(ChatPane), app.query_one(ToolLogPane),
                        app.query_one(TabbedContent)):
             assert "round" not in str(widget.styles.border)
+
+
+@pytest.mark.asyncio
+async def test_chat_log_wraps_instead_of_horizontal_overflow():
+    """Long lines wrap at pane width; no horizontal scroll range (virtual
+    width never exceeds the log's own width)."""
+    def factory(req):
+        t = req.task if hasattr(req, "task") else req
+        return ScriptedRunner([
+            AgentStarted("s", t, "m"),
+            Message("assistant", "x" * 300),
+            AgentFinished("done"),
+        ])
+
+    app = OperatorConsole(factory, env=ENV)
+    async with app.run_test(size=(100, 30)) as pilot:
+        app.query_one("#input").value = "my question"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        log = app.query_one("#chat-log")
+        assert log.virtual_size.width <= log.size.width
