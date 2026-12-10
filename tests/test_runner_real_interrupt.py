@@ -341,3 +341,33 @@ async def test_runner_emits_tool_call_early_from_tool_call_chunks():
     assert started and started[0].id == "c1" and started[0].name == "execute"
     # early chunk-started precedes the values-snapshot ToolCallStarted duplicate
     assert events.index(started[0]) < 3
+
+
+@pytest.mark.asyncio
+async def test_tool_message_chunks_do_not_become_deltas():
+    """Messages-mode ToolMessage tokens must not pollute the text stream
+    (they render via ToolCallResult, not MessageDelta)."""
+    from langchain_core.messages import AIMessage, ToolMessage
+
+    from console.events import MessageDelta, ToolCallResult
+    from console.runner import RealRunner
+
+    class FakeGraph:
+        async def astream(self, _input, **kwargs):
+            yield {"type": "messages", "ns": [], "data": (
+                ToolMessage(content="tool-output-text", tool_call_id="c1", name="execute", id="t1"), {})}
+            yield {"type": "values", "ns": [], "data": {"messages": [
+                AIMessage(content="final", id="m1"),
+                ToolMessage(content="tool-output-text", tool_call_id="c1", name="execute", id="t1")]}}
+
+    class FakeBackend:
+        async def aread(self, *a, **k): ...
+
+    runner = RealRunner(model="fake", sandbox=object(), backend=FakeBackend(), build_graph=False)
+    runner._graph = FakeGraph()
+    runner._task = "t"
+    events = [e async for e in runner.stream()]
+    deltas = [e for e in events if isinstance(e, MessageDelta)]
+    assert all("tool-output" not in d.text for d in deltas)
+    results = [e for e in events if isinstance(e, ToolCallResult)]
+    assert results and results[0].name == "execute"

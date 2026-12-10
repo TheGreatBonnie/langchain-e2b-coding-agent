@@ -15,7 +15,7 @@ from console.controller import AgentController
 from console.events import (
     AgentError, AgentEvent, AgentFinished, AgentStarted, AgentStatus, ApprovalRequested,
     DiffProduced, Message, MessageDelta, PlanUpdated, ToolCallResult, ToolCallStarted,
-    UserMessage,
+    UserMessage, ProgressMessage,
 )
 from console.models import (
     DEFAULT_ALIAS, ModelSelection, ProjectSelection, UnknownModelError, discover, region_of, resolve,
@@ -230,6 +230,8 @@ class OperatorConsole(App):
         if isinstance(event, UserMessage):
             chat.add_user_message(event.text)
             chat.set_activity("Thinking…")
+        elif isinstance(event, ProgressMessage):
+            chat.add_progress(event.text)
         elif isinstance(event, Message):
             chat.add_event(event)
         elif isinstance(event, MessageDelta):

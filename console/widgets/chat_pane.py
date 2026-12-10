@@ -174,14 +174,40 @@ class ChatPane(VerticalScroll):
             self._stream().update(Markdown(tail))
             self._scroll_bottom()
 
-    def add_tool_result(self, event: ToolCallResult) -> None:
-        """Stepwise transcript line (mirrors headless tool panels, dimmed)."""
+    def add_progress(self, text: str) -> None:
         self.clear_welcome()
-        tail = (event.output_tail or "").strip()
-        if not tail:
-            return
-        status = "ok" if event.ok else f"failed({event.exit_code})"
-        self._log().write(Text(f"↳ {status}: {tail}", style="dim"))
+        self._log().write(Text(f"• {text}", style="dim"))
+        self._scroll_bottom()
+
+    def add_tool_result(self, event: ToolCallResult) -> None:
+        """Structured rendering by tool name (mirrors AgentDisplay panels)."""
+        self.clear_welcome()
+        log = self._log()
+        tail = event.output_tail or ""
+        name = event.name or ""
+        if name == "execute":
+            lines = tail.strip().splitlines() if tail.strip() else []
+            if not lines:
+                log.write(Text("✓ Command executed", style="green"))
+            else:
+                for line in lines[:20]:
+                    log.write(Text(f"| {line[:120]}", style="dim"))
+                if len(lines) > 20:
+                    log.write(Text(f"| ... ({len(lines) - 20} more lines)", style="dim"))
+                style = "green" if event.ok else "red"
+                log.write(Text(f"✓ Command finished (exit: {event.exit_code})", style=style))
+        elif name in ("write_file", "edit_file"):
+            log.write(Text("✓ File saved", style="green"))
+        elif name == "write_todos":
+            log.write(Text("✓ Plan updated", style="green"))
+        elif name == "web_search":
+            if "error" not in tail.lower()[:100]:
+                log.write(Text("✓ Search complete", style="green"))
+        elif name == "task":
+            log.write(Text("✓ Phase complete", style="green"))
+        elif tail.strip():
+            status = "ok" if event.ok else f"failed({event.exit_code})"
+            log.write(Text(f"↳ {status}: {tail.strip()}", style="dim"))
         self._scroll_bottom()
 
     def write_catalog(self, lines: list[str]) -> None:

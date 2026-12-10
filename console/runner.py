@@ -7,6 +7,7 @@ from typing import AsyncIterator, Protocol
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
+from langchain_core.messages import AIMessageChunk
 
 from console.diff_backend import DiffTrackingBackend
 from console.events import (
@@ -199,6 +200,10 @@ class RealRunner(SessionRunner):
         return MessageDelta(id=mid, text=buf)
 
     def _delta_for_chunk(self, chunk, ns=None) -> list[MessageDelta]:
+        # Only AI text chunks stream as deltas; ToolMessage tokens in
+        # messages mode render via ToolCallResult, never as chat text.
+        if not isinstance(chunk, AIMessageChunk):
+            return []
         text = getattr(chunk, "text", None)
         if not isinstance(text, str) or not text:
             text = _content_text(getattr(chunk, "content", ""))

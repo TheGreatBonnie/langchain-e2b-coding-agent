@@ -144,6 +144,37 @@ async def test_tool_result_output_appears_in_chat():
 
 
 @pytest.mark.asyncio
+async def test_tool_results_render_structured_by_name():
+    """AgentDisplay-style rendering: execute lines+exit, ✓ File saved, ✓ Phase complete."""
+    from console.events import ToolCallResult, ToolCallStarted
+
+    def factory(req):
+        t = req.task if hasattr(req, "task") else req
+        return ScriptedRunner([
+            AgentStarted("s", t, "m"),
+            ToolCallStarted("c1", "execute", "ls"),
+            ToolCallResult("c1", True, exit_code=0, output_tail="out1\nout2", name="execute"),
+            ToolCallStarted("c2", "write_file", "file_path=a.py"),
+            ToolCallResult("c2", True, exit_code=None, output_tail="", name="write_file"),
+            ToolCallStarted("c3", "task", "delegate"),
+            ToolCallResult("c3", True, exit_code=None, output_tail="sub result", name="task"),
+            AgentFinished("done"),
+        ])
+
+    app = OperatorConsole(factory, env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.query_one("#input").value = "do things"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        text = history_text(app)
+        assert "| out1" in text and "| out2" in text
+        assert "Command finished (exit: 0)" in text
+        assert "File saved" in text
+        assert "Phase complete" in text
+
+
+@pytest.mark.asyncio
 async def test_stream_strip_shows_tail_window_then_finalizes_full():
     """Long streams render their tail live; finalize writes the whole text."""
     import asyncio as _asyncio

@@ -8,6 +8,7 @@ from pathlib import Path
 from console.app import OperatorConsole
 from console.events import AgentFinished, AgentStarted, ApprovalRequested, DiffProduced, Message, PlanUpdated
 from console.models import DEFAULT_ALIAS, ModelSelection, ProjectSelection, discover, resolve
+from console.progress import emit_progress
 
 REMOTE_CONFIG = "/home/user"
 REMOTE_HOME = "/home/user/projects"
@@ -44,19 +45,32 @@ def _default_sandbox_creator(project_selection=None):
     from langchain_e2b import E2BSandbox as E2BBackend
     from console.sandbox import upload_config, upload_project
 
+    # Progress narration only for selected-project execution (scratch runs
+    # stay silent apart from the Thinking indicator).
+    _show = bool(project_selection is not None and project_selection.name)
+
+    def progress(msg: str) -> None:
+        if _show:
+            emit_progress(msg)
+
+    progress("Creating sandbox…")
     sandbox = E2BSandbox.create(timeout=3600)
+    progress("Initializing sandbox backend…")
     backend = E2BBackend(sandbox=sandbox, workdir=REMOTE_HOME)
     base = Path(__file__).resolve().parent.parent
+    progress("Uploading agent config (tarball)…")
     upload_config(backend, sandbox, base)
     if project_selection is not None:
         project_selection.locked = True
         if project_selection.name:
+            progress(f"Uploading {project_selection.name} (tarball)…")
             upload_project(backend, sandbox, base / "projects" / project_selection.name,
                            remote=f"{REMOTE_HOME}/{project_selection.name}")
         else:
             sandbox.commands.run(f"mkdir -p {REMOTE_HOME}")
     else:
         upload_project(backend, sandbox, base / "projects")
+    progress("Sandbox ready")
     return sandbox, backend
 
 

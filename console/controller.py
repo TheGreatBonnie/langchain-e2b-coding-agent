@@ -6,8 +6,9 @@ from typing import AsyncIterator, Callable
 
 from console.events import (
     AgentError, AgentEvent, AgentFinished, AgentStatus, ApprovalRequested, PlanUpdated,
-    UserMessage,
+    ProgressMessage, UserMessage,
 )
+from console.progress import reset_progress_callback, set_progress_callback
 from console.runner import ApprovalDecision, SessionRunner
 
 
@@ -33,15 +34,36 @@ class AgentController:
             self.status = AgentStatus.ERROR
             self.last_error = event.message
 
-    async def _build_runner(self, task: str) -> SessionRunner:
+    async def _build_runner(self, task: str, progress_queue=None) -> SessionRunner:
         """Build a runner without blocking the event loop.
 
         Real factories do synchronous network work (E2B create + uploads);
         running them inline freezes the UI (no repaints) for seconds.
-        Async factories are awaited directly; sync ones run in a thread."""
-        if inspect.iscoroutinefunction(self._factory):
-            return await self._factory(task)
-        return await asyncio.to_thread(self._factory, task)
+        Async factories are awaited directly; sync ones run in a thread.
+        `progress_queue` (thread-safe) receives emit_progress() messages
+        from factory/creator code via contextvar (copied into the thread)."""
+        token = set_progress_callback(progress_queue.put if progress_queue is not None else None)
+        try:
+            if inspect.iscoroutinefunction(self._factory):
+                return await self._factory(task)
+            return await asyncio.to_thread(self._factory, task)
+        finally:
+            reset_progress_callback(token)
+
+    async def _build_with_progress(self, task: str, result_box: list) -> AsyncIterator[AgentEvent]:
+        """Yield ProgressMessages while the factory runs; append runner to box."""
+        import queue as _queue
+
+        q: _queue.Queue[str] = _queue.Queue()
+        build = asyncio.create_task(self._build_runner(task, q))
+        while not build.done():
+            try:
+                yield ProgressMessage(text=q.get_nowait())
+            except _queue.Empty:
+                await asyncio.sleep(0.05)
+        while not q.empty():
+            yield ProgressMessage(text=q.get_nowait())
+        result_box.append(await build)
 
     async def start(self, task: str) -> AsyncIterator[AgentEvent]:
         if self.status in (AgentStatus.RUNNING, AgentStatus.AWAITING_APPROVAL, AgentStatus.CANCELLING):
@@ -52,7 +74,10 @@ class AgentController:
         self.status = AgentStatus.RUNNING
         try:
             yield UserMessage(text=task)
-            self._runner = await self._build_runner(task)
+            _box: list = []
+            async for _p in self._build_with_progress(task, _box):
+                yield _p
+            self._runner = _box[0]
             async for event in self._runner.stream():
                 self._apply(event)
                 yield event
@@ -92,7 +117,10 @@ class AgentController:
         self.status = AgentStatus.RUNNING
         try:
             yield UserMessage(text=instruction)
-            self._runner = await self._build_runner(brief)
+            _box = []
+            async for _p in self._build_with_progress(brief, _box):
+                yield _p
+            self._runner = _box[0]
             async for event in self._runner.stream():
                 self._apply(event)
                 yield event
