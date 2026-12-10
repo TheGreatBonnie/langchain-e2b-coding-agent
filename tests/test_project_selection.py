@@ -139,7 +139,7 @@ def test_creator_with_no_selection_creates_empty_projects_dir(monkeypatch):
     entry._default_sandbox_creator(project_selection=holder)
 
     assert not [p for p, _ in uploaded if p.startswith("/home/user/projects/")]
-    assert any(p == "/home/user/AGENTS.md" for p, _ in uploaded)
+    assert any(p == "/home/user/.coding-agent-upload.tar.gz" for p, _ in uploaded)
     assert any("mkdir -p /home/user/projects" in c for c in commands)
     assert holder.locked is True
 
