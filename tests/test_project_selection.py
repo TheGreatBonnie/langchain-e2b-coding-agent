@@ -40,7 +40,8 @@ async def test_home_project_picker_stays_on_home():
 
 
 @pytest.mark.asyncio
-async def test_task_on_home_without_project_opens_picker_then_runs():
+async def test_task_on_home_without_project_runs_against_empty_sandbox():
+    """No /project selection: task runs anyway (empty projects/ in sandbox)."""
     holder = ProjectSelection()
     app = OperatorConsole(_factory, env=ENV, start_home=True,
                           project_selection=holder, project_names=NAMES)
@@ -49,11 +50,8 @@ async def test_task_on_home_without_project_opens_picker_then_runs():
         app.screen.query_one("#home-input").value = "fix the bug"
         await pilot.press("enter")
         await pilot.pause()
-        assert isinstance(app.screen, ProjectSelectScreen)
-        await pilot.press("enter")  # pick highlighted (calc)
         await pilot.pause()
-        await pilot.pause()
-        assert holder.name == "calc"
+        assert holder.name is None
         assert not isinstance(app.screen, HomeScreen)
         assert app.controller.status == AgentStatus.FINISHED
 
@@ -105,6 +103,44 @@ def test_creator_uploads_only_selected_project(monkeypatch):
 
     project_uploads = [p for p, _ in uploaded if p.startswith("/home/user/projects/")]
     assert project_uploads and all(p.startswith("/home/user/projects/calc/") for p in project_uploads)
+    assert holder.locked is True
+
+
+def test_creator_with_no_selection_creates_empty_projects_dir(monkeypatch):
+    """No selection: config uploads, projects/ created empty (scratch start)."""
+    import sys
+    import types
+
+    import console.__main__ as entry
+
+    uploaded = []
+    commands = []
+
+    class FakeSandbox:
+        sandbox_id = "sb-fake"
+        class commands:
+            @staticmethod
+            def run(cmd): commands.append(cmd); return None
+        @staticmethod
+        def create(timeout=None): return FakeSandbox()
+
+    class FakeBackend:
+        def __init__(self, sandbox=None, workdir=None): pass
+        def upload_files(self, files): uploaded.extend(files)
+
+    fake_e2b = types.ModuleType("e2b")
+    fake_e2b.Sandbox = FakeSandbox
+    fake_pkg = types.ModuleType("langchain_e2b")
+    fake_pkg.E2BSandbox = FakeBackend
+    monkeypatch.setitem(sys.modules, "e2b", fake_e2b)
+    monkeypatch.setitem(sys.modules, "langchain_e2b", fake_pkg)
+
+    holder = ProjectSelection()  # no name selected
+    entry._default_sandbox_creator(project_selection=holder)
+
+    assert not [p for p, _ in uploaded if p.startswith("/home/user/projects/")]
+    assert any(p == "/home/user/AGENTS.md" for p, _ in uploaded)
+    assert any("mkdir -p /home/user/projects" in c for c in commands)
     assert holder.locked is True
 
 

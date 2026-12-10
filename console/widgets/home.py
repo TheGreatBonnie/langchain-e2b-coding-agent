@@ -109,7 +109,7 @@ class HomeScreen(Screen):
         logo.update(self._logo_renderable(event.size.width))
 
     def _model_line_text(self) -> str:
-        return f"model: {self.model_alias} · project: {self.project_name or '(none)'}"
+        return f"model: {self.model_alias} · project: {self.project_name or '(empty)'}"
 
     def _refresh_model_line(self) -> None:
         self.query_one("#home-model", Static).update(self._model_line_text())
@@ -148,11 +148,6 @@ class HomeScreen(Screen):
             return
         if cmd.kind == "project":
             self.app._change_project(cmd.arg)
-            return
-        if (cmd.kind == "task" and getattr(self.app, "_project_required", False)
-                and not self.app.project_selection.name):
-            self.app._pending_task_after_project = text
-            self.app._change_project("")
             return
         self.app._enter_console(text)
 

@@ -127,13 +127,11 @@ class OperatorConsole(App):
         self.controller = AgentController(runner_factory)
         self.sandbox_id: str | None = None
         self.connected = False
-        self._project_required = project_selection is not None
         self.project_selection = project_selection or ProjectSelection()
         if project_names is None:
             _root = Path(__file__).resolve().parent.parent / "projects"
             project_names = sorted(p.name for p in _root.iterdir() if p.is_dir()) if _root.exists() else []
         self.project_names = list(project_names)
-        self._pending_task_after_project: str | None = None
         self.start_home = start_home
         self._via_home = False
         self._pending_home_task: str | None = None
@@ -275,11 +273,6 @@ class OperatorConsole(App):
                 self.notify(f"Missing: {labels} — {details}", severity="error")
                 return
             if cmd.kind == "task":
-                if (self._project_required and not self.project_selection.name
-                        and not self.demo):
-                    self._pending_task_after_project = cmd.arg
-                    self._change_project("")
-                    return
                 self._pump(lambda: self.controller.start(cmd.arg))
             else:
                 self._pump(lambda: self.controller.steer(cmd.arg))
@@ -384,14 +377,6 @@ class OperatorConsole(App):
     def _on_project_picked(self, name: str | None) -> None:
         if name:
             self._apply_project(name)
-        pending = self._pending_task_after_project
-        self._pending_task_after_project = None
-        if pending and self.project_selection.name:
-            if isinstance(self.screen, HomeScreen):
-                self._enter_console(pending)
-            else:
-                self.query_one(InputPane).value = pending
-                self.action_submit_task()
 
     @work(exclusive=True)
     async def _do_cancel(self) -> None:
