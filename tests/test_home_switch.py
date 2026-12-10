@@ -193,6 +193,7 @@ async def test_home_has_no_lists_under_prompt():
         assert "✓" not in joined and "✗" not in joined  # no preflight check list
         assert "E2B_API_KEY" not in joined
         assert "model:" in joined  # model line under input retained
+        assert "sandbox:" not in joined  # sandbox status text removed
         assert "enter run" in joined  # hints line retained
 
 

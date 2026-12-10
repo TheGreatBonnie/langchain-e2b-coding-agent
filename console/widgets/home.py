@@ -74,7 +74,7 @@ class HomeScreen(Screen):
             yield Static(self._logo_renderable(), classes="logo", id="home-logo")
             yield Input(placeholder="Describe a task…", id="home-input")
             yield Static(
-                f"model: {self.model_alias}   sandbox: not connected (created on first run)",
+                f"model: {self.model_alias}",
                 classes="muted", id="home-model",
             )
             yield Static("", id="home-catalog")
@@ -106,8 +106,7 @@ class HomeScreen(Screen):
 
     def set_model(self, alias: str) -> None:
         self.model_alias = alias
-        self.query_one("#home-model", Static).update(
-            f"model: {alias}   sandbox: not connected (created on first run)")
+        self.query_one("#home-model", Static).update(f"model: {alias}")
 
     def _show_catalog(self) -> None:
         app = self.app
