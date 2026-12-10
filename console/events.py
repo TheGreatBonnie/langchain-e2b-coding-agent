@@ -41,6 +41,12 @@ class MessageDelta(AgentEvent):
 
 
 @dataclass(frozen=True)
+class UserMessage(AgentEvent):
+    """The operator's submitted query/steering instruction (chat echo)."""
+    text: str
+
+
+@dataclass(frozen=True)
 class PlanUpdated(AgentEvent):
     todos: list[dict] = field(default_factory=list)
 

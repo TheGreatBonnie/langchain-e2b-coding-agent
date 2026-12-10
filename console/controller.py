@@ -6,6 +6,7 @@ from typing import AsyncIterator, Callable
 
 from console.events import (
     AgentError, AgentEvent, AgentFinished, AgentStatus, ApprovalRequested, PlanUpdated,
+    UserMessage,
 )
 from console.runner import ApprovalDecision, SessionRunner
 
@@ -51,6 +52,7 @@ class AgentController:
         self.status = AgentStatus.RUNNING
         try:
             self._runner = await self._build_runner(task)
+            yield UserMessage(text=task)
             async for event in self._runner.stream():
                 self._apply(event)
                 yield event
@@ -90,6 +92,7 @@ class AgentController:
         self.status = AgentStatus.RUNNING
         try:
             self._runner = await self._build_runner(brief)
+            yield UserMessage(text=instruction)
             async for event in self._runner.stream():
                 self._apply(event)
                 yield event

@@ -140,3 +140,24 @@ async def test_steer_brief_contains_sections():
     assert "use pytest" in ctrl.instruction_history[-1]
     assert ctrl.last_brief is not None and "ORIGINAL TASK: original" in ctrl.last_brief
     assert "NEW INSTRUCTION: use pytest" in ctrl.last_brief
+
+
+@pytest.mark.asyncio
+async def test_start_emits_user_message_first():
+    from console.events import UserMessage
+
+    ctrl, _ = make_controller([AgentFinished("ok")])
+    got = [e async for e in ctrl.start("fix bug")]
+    assert isinstance(got[0], UserMessage) and got[0].text == "fix bug"
+    assert isinstance(got[-1], AgentFinished)
+
+
+@pytest.mark.asyncio
+async def test_steer_emits_user_message_with_instruction():
+    from console.events import AgentFinished as AF, UserMessage
+
+    ctrl, _ = make_controller([AF("x")])
+    _ = [e async for e in ctrl.start("original")]
+    got = [e async for e in ctrl.steer("use pytest instead")]
+    users = [e for e in got if isinstance(e, UserMessage)]
+    assert users and users[0].text == "use pytest instead"

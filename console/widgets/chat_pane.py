@@ -59,6 +59,18 @@ class ChatPane(Vertical):
                 log.write(f" • {task}")
         self._welcomed = True
 
+    def add_user_message(self, text: str) -> None:
+        """Render the operator's query as a distinct block (accent bar + fill)."""
+        self.clear_welcome()
+        width = self._log().size.width or 80
+        for line in text.splitlines() or [text]:
+            content = Text()
+            content.append("▌ ", style="bold #ff9f43")
+            content.append(line.ljust(max(0, width - 2))[:max(0, width - 2)],
+                           style="on #2b2b2b")
+            self._log().write(content)
+        self._log().write("")
+
     def add_event(self, event: AgentEvent) -> None:
         if isinstance(event, Message):
             self.clear_welcome()

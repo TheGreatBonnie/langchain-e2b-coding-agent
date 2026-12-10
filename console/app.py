@@ -14,6 +14,7 @@ from console.controller import AgentController
 from console.events import (
     AgentError, AgentEvent, AgentStarted, AgentStatus, ApprovalRequested,
     DiffProduced, Message, MessageDelta, PlanUpdated, ToolCallResult, ToolCallStarted,
+    UserMessage,
 )
 from console.models import (
     DEFAULT_ALIAS, ModelSelection, UnknownModelError, discover, region_of, resolve,
@@ -210,7 +211,9 @@ class OperatorConsole(App):
             return
         self.controller._apply(event)
         chat = self.query_one(ChatPane)
-        if isinstance(event, Message):
+        if isinstance(event, UserMessage):
+            chat.add_user_message(event.text)
+        elif isinstance(event, Message):
             chat.add_event(event)
         elif isinstance(event, MessageDelta):
             chat.add_delta(event)

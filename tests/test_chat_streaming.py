@@ -141,3 +141,39 @@ async def test_tool_result_output_appears_in_chat():
         text = history_text(app)
         assert "file1 file2" in text
         assert "done listing" in text
+
+
+@pytest.mark.asyncio
+async def test_user_query_shown_in_chat_before_response():
+    def factory(req):
+        task = req.task if hasattr(req, "task") else req
+        return ScriptedRunner([
+            AgentStarted("s", task, "m"),
+            Message("assistant", "the answer"),
+            AgentFinished("done"),
+        ])
+
+    app = OperatorConsole(factory, env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.query_one("#input").value = "list files please"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        text = history_text(app)
+        assert "list files please" in text
+        assert "the answer" in text
+        assert text.index("list files please") < text.index("the answer")
+
+
+@pytest.mark.asyncio
+async def test_right_panes_are_sidebar_width():
+    """Right column is a slim sidebar (~28%), chat takes the rest."""
+    from console.widgets.chat_pane import ChatPane
+
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        right = app.query_one("#right")
+        chat = app.query_one(ChatPane)
+        assert right.region.width <= 34
+        assert chat.region.width >= 80
