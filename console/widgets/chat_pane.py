@@ -39,12 +39,13 @@ class ChatPane(VerticalScroll):
         if self.is_mounted:
             self.scroll_end(animate=False)
 
-    def _ensure_blank_line(self) -> None:
+    def _ensure_blank_line(self, force: bool = False) -> None:
         """Write a real blank row unless the last line is already blank.
 
-        A single-space Text renders at full height (unlike write(""))."""
+        A single-space Text renders at full height (unlike write("")).
+        `force` writes one even at transcript top (margin above first block)."""
         log = self._log()
-        if log.lines and getattr(log.lines[-1], "text", "").strip() not in ("", "▌"):
+        if force or (log.lines and getattr(log.lines[-1], "text", "").strip() not in ("", "▌")):
             log.write(Text(" "))
 
     def _log(self) -> RichLog:
@@ -83,7 +84,7 @@ class ChatPane(VerticalScroll):
     def add_user_message(self, text: str) -> None:
         """Render the operator's query as a padded block (accent bar + fill)."""
         self.clear_welcome()
-        self._ensure_blank_line()
+        self._ensure_blank_line(force=True)
         width = self._log().size.width or 80
 
         def block_line(content_text: str) -> Text:
@@ -97,6 +98,7 @@ class ChatPane(VerticalScroll):
         for line in text.splitlines() or [text]:
             self._log().write(block_line(line))
         self._log().write(block_line(""))
+        self._log().write(Text(" "))
         self._scroll_bottom()
 
     def add_event(self, event: AgentEvent) -> None:

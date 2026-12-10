@@ -347,6 +347,8 @@ async def test_turn_spacing_visible_blank_rows_between_turns():
         u1 = next(i for i, t in enumerate(texts) if "my question" in t)
         a1 = next(i for i, t in enumerate(texts) if "the answer" in t)
         u2 = next(i for i, t in enumerate(texts) if "follow up" in t)
+        # top margin: a plain (unfilled) blank row before the first block
+        assert _visible_blank(lines[0]) and texts[0].strip() == ""
         assert any(_visible_blank(l) for l in lines[u1 + 1:a1])
         assert any(_visible_blank(l) for l in lines[a1 + 1:u2])
 
