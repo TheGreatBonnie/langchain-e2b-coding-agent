@@ -60,6 +60,52 @@ def upload_config(backend, sandbox, base: Path, remote: str = "/home/user") -> N
     _upload_tar(backend, sandbox, entries, remote, stage="upload_config")
 
 
+def sync_back_projects(backend, sandbox, local_root: Path, remote_root: str) -> list[str]:
+    """Download new/modified files from the sandbox back to the host.
+
+    Selective by content: byte-identical files are skipped, host-only files
+    (deleted in the sandbox) are left untouched — sync-back never deletes.
+    Returns the sorted relative paths actually written."""
+    local_root = Path(local_root)
+    skip = {".venv", ".git", "__pycache__", ".mypy_cache", ".pytest_cache",
+            ".ruff_cache", "node_modules"}
+    try:
+        result = sandbox.commands.run(f"find {remote_root} -type f")
+    except Exception:  # noqa: BLE001 - remote tree missing: nothing to sync
+        return []
+    stdout = getattr(result, "stdout", "") or ""
+    candidates: list[tuple[str, Path]] = []
+    for line in stdout.splitlines():
+        remote = line.strip()
+        if not remote:
+            continue
+        try:
+            rel = Path(remote).relative_to(remote_root)
+        except ValueError:
+            continue
+        if any(part in skip for part in rel.parts):
+            continue
+        candidates.append((remote, rel))
+    if not candidates:
+        return []
+    responses = backend.download_files([remote for remote, _ in candidates])
+    synced: list[str] = []
+    for (remote, rel), resp in zip(candidates, responses):
+        content = getattr(resp, "content", None)
+        error = getattr(resp, "error", None)
+        if error or content is None:
+            raise RuntimeError(
+                f"sync-back download failed for {rel}: {error or 'no content'}")
+        data = content.encode() if isinstance(content, str) else bytes(content)
+        local = local_root / rel
+        if local.exists() and local.read_bytes() == data:
+            continue
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_bytes(data)
+        synced.append(rel.as_posix())
+    return sorted(synced)
+
+
 def upload_project(backend, sandbox, projects_dir: Path, remote: str = "/home/user/projects") -> None:
     try:
         sandbox.commands.run(f"mkdir -p {remote}")

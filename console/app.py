@@ -1,4 +1,5 @@
 from __future__ import annotations
+import asyncio
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -104,7 +105,8 @@ class OperatorConsole(App):
                  initial_task: str = "", start_home: bool = False,
                  initial_task_explicit: bool | None = None,
                  project_selection: ProjectSelection | None = None,
-                 project_names: list[str] | None = None):
+                 project_names: list[str] | None = None,
+                 sync_back: Callable[[], list[str]] | None = None):
         super().__init__()
         import os
         self.runner_factory = runner_factory
@@ -132,9 +134,9 @@ class OperatorConsole(App):
         self.connected = False
         self.project_selection = project_selection or ProjectSelection()
         if project_names is None:
-            _root = Path(__file__).resolve().parent.parent / "projects"
-            project_names = sorted(p.name for p in _root.iterdir() if p.is_dir()) if _root.exists() else []
+            project_names = self._discover_project_names()
         self.project_names = list(project_names)
+        self.sync_back = sync_back
         self.start_home = start_home
         self._via_home = False
         self._pending_home_task: str | None = None
@@ -145,6 +147,11 @@ class OperatorConsole(App):
         self._main_screen = ConsoleScreen()
         self._home_screen = HomeScreen(self.preflight_checks, self.current_alias, EXAMPLES,
                                        project_name=self.project_selection.name)
+
+    @staticmethod
+    def _discover_project_names() -> list[str]:
+        root = Path(__file__).resolve().parent.parent / "projects"
+        return sorted(p.name for p in root.iterdir() if p.is_dir()) if root.exists() else []
 
     @property
     def current_alias(self) -> str:
@@ -242,6 +249,7 @@ class OperatorConsole(App):
             self._refresh_status()
             self._stop_status_timer()
             self._run_started_at = None
+            self._maybe_sync_back()
             return
         self.controller._apply(event)
         chat = self.query_one(ChatPane)
@@ -289,6 +297,7 @@ class OperatorConsole(App):
                 last_error=event.last_error or self.controller.last_tool_error,
                 reason=event.reason)
             chat.set_activity(None)
+            self._maybe_sync_back()
         elif isinstance(event, DiffProduced):
             self.query_one(DiffPane).add_diff(event)
         done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
@@ -356,6 +365,26 @@ class OperatorConsole(App):
 
     def action_cancel_run(self) -> None:
         self._do_cancel()
+
+    def _maybe_sync_back(self) -> None:
+        """Copy sandbox project files back to host projects/ (off-loop)."""
+        if self.sync_back is not None:
+            self._sync_worker()
+
+    @work(exclusive=False)
+    async def _sync_worker(self) -> None:
+        try:
+            paths = await asyncio.to_thread(self.sync_back)
+        except Exception as exc:  # noqa: BLE001 - surfacing, never fatal to the run
+            self._post(ProgressMessage(text=f"⚠ Sync-back failed: {exc}"))
+            self.notify(f"Sync-back failed: {exc}", severity="error")
+            return
+        if paths:
+            self.project_names = self._discover_project_names()
+            shown = ", ".join(paths[:5])
+            self._post(ProgressMessage(
+                text=f"Synced {len(paths)} file(s) to projects/ ({shown})"))
+            self.notify(f"Synced {len(paths)} file(s) to projects/")
 
     def _start_status_timer(self) -> None:
         if self._status_timer is None:

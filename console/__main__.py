@@ -83,6 +83,24 @@ def _default_sandbox_creator(project_selection=None):
     return sandbox, backend
 
 
+def _sandbox_sync_back(lease, project_selection, base: Path):
+    """Build the sync-back callable for OperatorConsole from the lease pair.
+
+    Selected project -> only that subtree; otherwise all of projects/.
+    Returns [] when no sandbox was ever created."""
+    def sync_back():
+        if lease.sandbox is None or lease.backend is None:
+            return []
+        from console.sandbox import sync_back_projects
+
+        name = project_selection.name if project_selection is not None else None
+        local_root = (base / "projects" / name) if name else (base / "projects")
+        remote_root = f"{REMOTE_HOME}/{name}" if name else REMOTE_HOME
+        return sync_back_projects(lease.backend, lease.sandbox, local_root, remote_root)
+
+    return sync_back
+
+
 class _SandboxLease:
     """Create the E2B sandbox/backend once and reuse it across runs/steers."""
 
@@ -149,6 +167,7 @@ def main() -> None:
     selection = ModelSelection(default)
 
     lease = _SandboxLease(creator=lambda: _default_sandbox_creator(project_selection=project_selection))
+    sync_back = None if args.demo else _sandbox_sync_back(lease, project_selection, base)
     if args.demo:
         factory = _demo_factory
     else:
@@ -171,8 +190,14 @@ def main() -> None:
                         start_home=not args.demo,
                         initial_task_explicit=bool(supplied_task),
                         project_selection=project_selection,
-                        project_names=project_names).run()
+                        project_names=project_names,
+                        sync_back=sync_back).run()
     finally:
+        if sync_back is not None:
+            try:
+                sync_back()
+            except Exception as exc:  # noqa: BLE001 - best-effort on exit
+                logging.warning("sync-back on exit failed: %s", exc)
         lease.close()
 
 
