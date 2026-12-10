@@ -11,7 +11,7 @@ from textual.widgets import Footer, Header, TabbedContent, TabPane
 from console import commands
 from console.controller import AgentController
 from console.events import (
-    AgentError, AgentEvent, AgentStatus, ApprovalRequested, DiffProduced, Message,
+    AgentEvent, AgentStatus, ApprovalRequested, DiffProduced, Message,
     PlanUpdated, ToolCallResult, ToolCallStarted,
 )
 from console.preflight import check_env, missing
@@ -120,10 +120,16 @@ class OperatorConsole(App):
     def action_cancel_run(self) -> None:
         self._do_cancel()
 
+    def _refresh_status(self) -> None:
+        done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
+        self.query_one(StatusBar).update_status(
+            self.controller.status, "model", self.sandbox_id, done, len(self.controller.todos))
+
     @work(exclusive=True)
     async def _do_cancel(self) -> None:
         await self.controller.cancel()
-        self._post(AgentError(message="cancelled"))
+        self._refresh_status()
+        self.notify("Run cancelled")
 
     def action_connect(self) -> None:
         self.connected = True
