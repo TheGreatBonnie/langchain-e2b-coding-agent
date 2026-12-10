@@ -5,7 +5,7 @@ Screen { layout: vertical; }
 #right { width: 28%; min-width: 28; }
 StatusBar { height: 1; background: $surface; }
 ChatPane { width: 1fr; height: 1fr; border: none; }
-#chat-log { height: auto; }
+#chat-log { height: auto; padding: 0 1; }
 #chat-stream { height: auto; padding: 0 1; }
 #left { width: 1fr; }
 #right { width: 28%; min-width: 28; }

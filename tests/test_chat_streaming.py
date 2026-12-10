@@ -275,6 +275,18 @@ async def test_tool_log_shows_elapsed():
 
 
 @pytest.mark.asyncio
+async def test_chat_log_has_left_padding():
+    """Transcript is inset from the pane edge (like the prompt box)."""
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        log = app.query_one("#chat-log")
+        padding = log.styles.padding
+        left = padding[3]
+        assert int(left) >= 1
+
+
+@pytest.mark.asyncio
 async def test_activity_spinner_animates_between_events():
     """While waiting (no events), the activity strip frames rotate like
     coding_agent.py's Rich Live spinner."""
