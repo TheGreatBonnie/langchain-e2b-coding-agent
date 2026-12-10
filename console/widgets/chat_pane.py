@@ -12,7 +12,7 @@ from textual.widgets import RichLog, Static
 from rich.markdown import Markdown
 from rich.text import Text
 
-from console.events import AgentEvent, Message, MessageDelta
+from console.events import AgentEvent, Message, MessageDelta, ToolCallResult
 from console.widgets.welcome import welcome_text
 
 
@@ -79,6 +79,15 @@ class ChatPane(Vertical):
         self._stream_text += event.text
         if self.is_mounted:
             self._stream().update(Markdown(self._stream_text))
+
+    def add_tool_result(self, event: ToolCallResult) -> None:
+        """Stepwise transcript line (mirrors headless tool panels, dimmed)."""
+        self.clear_welcome()
+        tail = (event.output_tail or "").strip()
+        if not tail:
+            return
+        status = "ok" if event.ok else f"failed({event.exit_code})"
+        self._log().write(Text(f"↳ {status}: {tail}", style="dim"))
 
     def write_catalog(self, lines: list[str]) -> None:
         log = self._log()

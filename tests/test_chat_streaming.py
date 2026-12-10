@@ -115,3 +115,29 @@ async def test_streamed_message_finalizes_once_in_history():
         # Textual 8.2.8 Static stores content name-mangled; "" means cleared.
         assert str(getattr(stream_widget, "_Static__content", "")) == ""
         assert app.controller.status == AgentStatus.FINISHED
+
+
+@pytest.mark.asyncio
+async def test_tool_result_output_appears_in_chat():
+    """Stepwise visibility like headless: tool output tails render in Chat."""
+    from console.events import ToolCallResult, ToolCallStarted
+
+    def factory(req):
+        task = req.task if hasattr(req, "task") else req
+        return ScriptedRunner([
+            AgentStarted("s", task, "m"),
+            ToolCallStarted("c1", "execute", "ls -la"),
+            ToolCallResult("c1", True, exit_code=0, output_tail="file1 file2"),
+            Message("assistant", "done listing"),
+            AgentFinished("done"),
+        ])
+
+    app = OperatorConsole(factory, env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.query_one("#input").value = "list files"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        text = history_text(app)
+        assert "file1 file2" in text
+        assert "done listing" in text

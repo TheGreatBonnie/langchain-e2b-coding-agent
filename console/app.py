@@ -224,6 +224,7 @@ class OperatorConsole(App):
             self.query_one(ToolLogPane).upsert_started(event)
         elif isinstance(event, ToolCallResult):
             self.query_one(ToolLogPane).upsert_result(event)
+            chat.add_tool_result(event)
         elif isinstance(event, DiffProduced):
             self.query_one(DiffPane).add_diff(event)
         done = sum(1 for t in self.controller.todos if t.get("status") == "completed")

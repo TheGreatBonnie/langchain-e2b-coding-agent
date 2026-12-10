@@ -181,7 +181,7 @@ class RealRunner(SessionRunner):
         if not buf:
             return None
         now = time.monotonic()
-        if not force and len(buf) < 40 and now - self._last_delta_emit.get(mid, 0.0) < 0.1:
+        if not force and len(buf) < 16 and now - self._last_delta_emit.get(mid, 0.0) < 0.05:
             return None
         self._pending_delta[mid] = ""
         self._last_delta_emit[mid] = now

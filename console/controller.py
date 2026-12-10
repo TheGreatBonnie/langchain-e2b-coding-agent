@@ -1,5 +1,7 @@
 """Console-side state machine coordinating a single active run."""
 from __future__ import annotations
+import asyncio
+import inspect
 from typing import AsyncIterator, Callable
 
 from console.events import (
@@ -30,6 +32,16 @@ class AgentController:
             self.status = AgentStatus.ERROR
             self.last_error = event.message
 
+    async def _build_runner(self, task: str) -> SessionRunner:
+        """Build a runner without blocking the event loop.
+
+        Real factories do synchronous network work (E2B create + uploads);
+        running them inline freezes the UI (no repaints) for seconds.
+        Async factories are awaited directly; sync ones run in a thread."""
+        if inspect.iscoroutinefunction(self._factory):
+            return await self._factory(task)
+        return await asyncio.to_thread(self._factory, task)
+
     async def start(self, task: str) -> AsyncIterator[AgentEvent]:
         if self.status in (AgentStatus.RUNNING, AgentStatus.AWAITING_APPROVAL, AgentStatus.CANCELLING):
             yield AgentError(message="busy")
@@ -38,7 +50,7 @@ class AgentController:
         self.instruction_history.clear()
         self.status = AgentStatus.RUNNING
         try:
-            self._runner = self._factory(task)
+            self._runner = await self._build_runner(task)
             async for event in self._runner.stream():
                 self._apply(event)
                 yield event
@@ -77,7 +89,7 @@ class AgentController:
         brief = self.last_brief
         self.status = AgentStatus.RUNNING
         try:
-            self._runner = self._factory(brief)
+            self._runner = await self._build_runner(brief)
             async for event in self._runner.stream():
                 self._apply(event)
                 yield event

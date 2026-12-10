@@ -53,6 +53,23 @@ async def test_start_factory_exception_becomes_agent_error():
 
 
 @pytest.mark.asyncio
+async def test_factory_runs_off_the_event_loop_thread():
+    """Sync factories (real = E2B create + uploads) must not block the loop."""
+    import threading
+
+    main_ident = threading.get_ident()
+    seen = {}
+
+    def factory(task):
+        seen["ident"] = threading.get_ident()
+        return ScriptedRunner([AgentFinished("ok")])
+
+    ctrl = AgentController(factory)
+    _ = [e async for e in ctrl.start("x")]
+    assert seen["ident"] != main_ident
+
+
+@pytest.mark.asyncio
 async def test_start_stream_exception_becomes_agent_error():
     class BadRunner:
         async def stream(self):
