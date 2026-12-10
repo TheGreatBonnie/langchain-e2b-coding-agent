@@ -93,7 +93,7 @@ class ChatPane(VerticalScroll):
         def block_line(content_text: str) -> Text:
             content = Text()
             content.append("▌ ", style="bold #ff9f43")
-            content.append(content_text.ljust(max(0, width - 4))[:max(0, width - 4)],
+            content.append(content_text.ljust(max(0, width - 6))[:max(0, width - 6)],
                            style="on #2b2b2b")
             return content
 

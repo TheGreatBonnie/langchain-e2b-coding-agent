@@ -283,7 +283,7 @@ async def test_chat_log_has_left_padding():
         log = app.query_one("#chat-log")
         padding = log.styles.padding
         left = padding[3]
-        assert int(left) >= 1
+        assert int(left) == 2
 
 
 @pytest.mark.asyncio
@@ -492,4 +492,8 @@ async def test_chat_log_wraps_instead_of_horizontal_overflow():
         await pilot.pause()
         await pilot.pause()
         log = app.query_one("#chat-log")
+        # content viewport = size - padding(3) - vert scrollbar gutter(1);
+        # RichLog wraps before the gutter appears (1-cell virtual overflow),
+        # so the horizontal scrollbar is suppressed via scrollbar-size: 0 1.
         assert log.virtual_size.width <= log.size.width
+        assert log.styles.scrollbar_size_horizontal == 0
