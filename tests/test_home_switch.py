@@ -275,6 +275,23 @@ def test_main_marks_initial_task_explicit_only_when_supplied(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_home_plain_enter_submits():
+    """Enter submits from the home TextArea (priority binding, OpenCode-style);
+    Ctrl+Enter remains an alias."""
+    from textual.widgets import TextArea
+
+    app = OperatorConsole(_factory, env=ENV, start_home=True)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#home-input", TextArea).text = "run ls"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        assert not isinstance(app.screen, HomeScreen)
+        assert app.controller.status == AgentStatus.FINISHED
+
+
+@pytest.mark.asyncio
 async def test_home_long_prompt_wraps_and_ctrl_enter_submits_full_text():
     """Home prompt is a wrapping TextArea: long text folds to multiple rows
     and Ctrl+Enter submits the complete text (tail visible in chat echo)."""

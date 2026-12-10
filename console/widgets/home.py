@@ -6,6 +6,7 @@ main ConsoleScreen via OperatorConsole._enter_console; Esc switches empty.
 from __future__ import annotations
 
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widgets import Static, TextArea
@@ -60,8 +61,9 @@ class HomeScreen(Screen):
     """Centered startup screen: logo, environment checks, task input."""
 
     AUTO_FOCUS = "#home-input"
-    BINDINGS = [("escape", "cancel", "Skip to console"),
-                ("ctrl+enter", "submit_home", "Run")]
+    BINDINGS = [Binding("enter", "submit_home", "Run", priority=True),
+                Binding("ctrl+enter", "submit_home", "Run"),
+                ("escape", "cancel", "Skip to console")]
 
     def __init__(self, checks: list[Check], model_alias: str, examples: list[str],
                  project_name: str | None = None):
