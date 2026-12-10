@@ -239,6 +239,54 @@ async def test_setup_failure_is_stage_tagged_and_sets_error_status():
 
 # --- (i) gated-tool results must survive every resume segment shape ---------
 
+@pytest.mark.asyncio
+async def test_interrupt_in_updates_mode_emits_approval_requested():
+    """Real LangGraph v2 surfaces interrupts as updates chunks
+    ({"__interrupt__": [...]}), NOT inside values snapshots. The pump must
+    turn that into ApprovalRequested and pause (no AgentFinished) so the
+    operator gets the approval screen; resume then executes the tool."""
+    from console.runner import ApprovalDecision, RealRunner
+
+    class FakeBackend:
+        async def aread(self, *a, **k): ...
+
+    ai_c1 = {"id": "m1", "type": "ai", "content": "", "tool_calls": [
+        {"id": "c1", "name": "write_file",
+         "args": {"file_path": "/x.py", "content": "y"}}]}
+    tool_c1 = {"id": "t1", "type": "tool", "tool_call_id": "c1",
+               "name": "write_file", "content": "Updated file /x.py",
+               "status": "success"}
+
+    class FakeGraph:
+        def __init__(self): self.calls = 0
+        async def astream(self, _input, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                yield {"type": "updates", "ns": [],
+                       "data": {"model": {"messages": [ai_c1]}}}
+                yield {"type": "updates", "ns": [], "data": {"__interrupt__": [
+                    {"id": "i1", "value": {
+                        "action_requests": [{"name": "write_file",
+                                             "args": {"file_path": "/x.py"}}],
+                        "review_configs": []}}]}}
+            else:
+                yield {"type": "updates", "ns": [],
+                       "data": {"tools": {"messages": [tool_c1]}}}
+                yield {"type": "values", "ns": [],
+                       "data": {"messages": [ai_c1, tool_c1]}}
+
+    runner = RealRunner(model="fake", sandbox=object(), backend=FakeBackend(),
+                        build_graph=False)
+    runner._graph = FakeGraph()
+    runner._task = "t"
+    first = [e async for e in runner.stream()]
+    assert any(type(e).__name__ == "ApprovalRequested" for e in first)
+    assert not any(isinstance(e, AgentFinished) for e in first)
+    rest = [e async for e in runner.resume(ApprovalDecision(True))]
+    results = [e for e in rest if isinstance(e, ToolCallResult)]
+    assert len(results) == 1 and results[0].name == "write_file" and results[0].ok
+    assert isinstance(rest[-1], AgentFinished)
+
 _AI_WRITE = {"id": "m1", "type": "ai", "content": "", "tool_calls": [
     {"id": "c1", "name": "write_file", "args": {"file_path": "/x.py", "content": "y"}}]}
 _TOOL_WRITE = {"id": "t1", "type": "tool", "tool_call_id": "c1", "name": "write_file",

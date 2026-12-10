@@ -172,16 +172,10 @@ def _messages_to_events(messages, seen_ids: set[str],
     return events
 
 
-def _snapshot_to_events(snapshot: dict, seen_ids: set[str],
-                        tool_names: dict[str, str] | None = None) -> list[AgentEvent]:
-    """Normalize one LangGraph state snapshot into AgentEvents (dedup by message id)."""
-    events = _messages_to_events(snapshot.get("messages", []), seen_ids, tool_names)
-
-    todos = snapshot.get("todos")
-    if todos:
-        events.append(PlanUpdated(todos=list(todos)))
-
-    for interrupt in snapshot.get("__interrupt__") or []:
+def _interrupt_events(interrupts) -> list[ApprovalRequested]:
+    """Normalize LangGraph interrupt entries (dict or Interrupt objects)."""
+    events: list[ApprovalRequested] = []
+    for interrupt in interrupts or []:
         if isinstance(interrupt, dict):
             value = interrupt.get("value") or {}
             iid = interrupt.get("id")
@@ -195,6 +189,19 @@ def _snapshot_to_events(snapshot: dict, seen_ids: set[str],
             actions=list(value.get("action_requests") or []),
             review_configs=list(value.get("review_configs") or []),
         ))
+    return events
+
+
+def _snapshot_to_events(snapshot: dict, seen_ids: set[str],
+                        tool_names: dict[str, str] | None = None) -> list[AgentEvent]:
+    """Normalize one LangGraph state snapshot into AgentEvents (dedup by message id)."""
+    events = _messages_to_events(snapshot.get("messages", []), seen_ids, tool_names)
+
+    todos = snapshot.get("todos")
+    if todos:
+        events.append(PlanUpdated(todos=list(todos)))
+
+    events.extend(_interrupt_events(snapshot.get("__interrupt__")))
     return events
 
 
@@ -349,6 +356,8 @@ class RealRunner(SessionRunner):
                 upd_events: list[AgentEvent] = []
                 if isinstance(payload, dict):
                     for _node, upd in payload.items():
+                        if _node == "__interrupt__":
+                            continue  # handled below as an approval request
                         # Node updates arrive as {"messages": [...]} dicts,
                         # bare message lists, or Command-like objects with an
                         # "update" dict — accept every shape a resume segment
@@ -370,8 +379,16 @@ class RealRunner(SessionRunner):
                                 upd_msgs, self._seen, self._tool_names))
                         if upd_todos:
                             upd_events.append(PlanUpdated(todos=list(upd_todos)))
+                # Interrupts surface in updates chunks in v2 streaming
+                # ({"__interrupt__": [...]}), not in values snapshots:
+                # emit the approval request and pause this segment.
+                interrupts = payload.get("__interrupt__") if isinstance(payload, dict) else None
+                if interrupts:
+                    upd_events.extend(_interrupt_events(interrupts))
                 async for e in self._emit_all(upd_events):
                     yield e
+                if interrupts:
+                    return
                 continue
             evts = _snapshot_to_events(payload, self._seen, self._tool_names)
             interrupted = any(isinstance(e, ApprovalRequested) for e in evts)
