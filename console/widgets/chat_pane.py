@@ -7,7 +7,7 @@ area; the completed Message finalizes the buffered text into history once.
 from __future__ import annotations
 
 from textual.app import ComposeResult
-from textual.containers import Vertical
+from textual.containers import VerticalScroll
 from textual.widgets import RichLog, Static
 from rich.markdown import Markdown
 from rich.text import Text
@@ -16,8 +16,13 @@ from console.events import AgentEvent, Message, MessageDelta, ToolCallResult
 from console.widgets.welcome import welcome_text
 
 
-class ChatPane(Vertical):
-    """Two-region chat: append-only history plus a live-stream strip."""
+class ChatPane(VerticalScroll):
+    """Flowing transcript: history log + live strip in one scroll region.
+
+    The strip sits directly after the last history line (not pinned to the
+    pane bottom); the container auto-scrolls to the end on every write so
+    streaming text grows in place like a normal chat transcript.
+    """
 
     def __init__(self) -> None:
         super().__init__()
@@ -27,8 +32,12 @@ class ChatPane(Vertical):
         self._activity: str | None = None
 
     def compose(self) -> ComposeResult:
-        yield RichLog(id="chat-log")
+        yield RichLog(id="chat-log", auto_scroll=False)
         yield Static("", id="chat-stream")
+
+    def _scroll_bottom(self) -> None:
+        if self.is_mounted:
+            self.scroll_end(animate=False)
 
     def _log(self) -> RichLog:
         return self.query_one("#chat-log", RichLog)
@@ -60,6 +69,8 @@ class ChatPane(Vertical):
             for task in data.get("examples", []):
                 log.write(f" • {task}")
         self._welcomed = True
+        if self.is_mounted:
+            self.scroll_home(animate=False)
 
     def add_user_message(self, text: str) -> None:
         """Render the operator's query as a distinct block (accent bar + fill)."""
@@ -72,6 +83,7 @@ class ChatPane(Vertical):
                            style="on #2b2b2b")
             self._log().write(content)
         self._log().write("")
+        self._scroll_bottom()
 
     def add_event(self, event: AgentEvent) -> None:
         if isinstance(event, Message):
@@ -83,6 +95,7 @@ class ChatPane(Vertical):
                 self._reset_stream()
             else:
                 self._log().write(Markdown(event.text))
+            self._scroll_bottom()
 
     def set_activity(self, text: str | None) -> None:
         """Show a thinking/activity line in the stream strip (when not streaming)."""
@@ -90,10 +103,12 @@ class ChatPane(Vertical):
         if self._stream_text or not self.is_mounted:
             return
         self._stream().update(Text(text, style="dim italic") if text else "")
+        self._scroll_bottom()
 
     def add_progress(self, text: str) -> None:
         self.clear_welcome()
         self._log().write(Text(f"• {text}", style="dim"))
+        self._scroll_bottom()
 
     def add_delta(self, event: MessageDelta) -> None:
         self._activity = None
@@ -108,6 +123,7 @@ class ChatPane(Vertical):
             # shows current output (full buffer finalizes into history).
             tail = "\n".join(self._stream_text.splitlines()[-12:])
             self._stream().update(Markdown(tail))
+            self._scroll_bottom()
 
     def add_tool_result(self, event: ToolCallResult) -> None:
         """Stepwise transcript line (mirrors headless tool panels, dimmed)."""
@@ -117,6 +133,7 @@ class ChatPane(Vertical):
             return
         status = "ok" if event.ok else f"failed({event.exit_code})"
         self._log().write(Text(f"↳ {status}: {tail}", style="dim"))
+        self._scroll_bottom()
 
     def write_catalog(self, lines: list[str]) -> None:
         log = self._log()
@@ -124,3 +141,4 @@ class ChatPane(Vertical):
         for line in lines:
             log.write(Text(line))
         log.write("")
+        self._scroll_bottom()

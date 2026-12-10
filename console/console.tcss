@@ -4,8 +4,8 @@ Screen { layout: vertical; }
 #right { width: 28%; min-width: 28; }
 StatusBar { height: 1; background: $surface; }
 ChatPane { width: 1fr; height: 1fr; border: round $primary; }
-#chat-log { height: 1fr; }
-#chat-stream { height: auto; max-height: 12; padding: 0 1; }
+#chat-log { height: auto; }
+#chat-stream { height: auto; padding: 0 1; }
 #right { width: 28%; min-width: 28; }
 ToolLogPane { height: 40%; border: round $primary; }
 TabbedContent { height: 1fr; }

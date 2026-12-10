@@ -272,3 +272,48 @@ async def test_tool_log_shows_elapsed():
         pane.upsert_result(ToolCallResult("c1", True, exit_code=0))
         elapsed = str(pane.get_cell_at((0, 4)))
         assert elapsed.endswith("s")
+
+
+@pytest.mark.asyncio
+async def test_stream_strip_flows_after_history_not_pinned_bottom():
+    """Stream strip sits directly after the last history line (transcript
+    flow), not pinned to the pane bottom by a 1fr history log."""
+    import asyncio as _asyncio
+
+    from console.events import MessageDelta
+    from console.widgets.chat_pane import ChatPane
+    from textual.widgets import Static
+
+    gate = _asyncio.Event()
+
+    class FlowRunner:
+        async def stream(self):
+            yield AgentStarted("s", "t", "m")
+            yield Message("assistant", "first answer")
+            yield MessageDelta("m1", "STREAMING-NOW")
+            await gate.wait()
+            yield AgentFinished("done")
+
+        async def resume(self, decision):
+            if False:
+                yield
+
+        async def cancel(self):
+            pass
+
+    app = OperatorConsole(lambda req: FlowRunner(), env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.query_one("#input").value = "hello"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        pane = app.query_one(ChatPane)
+        log = app.query_one("#chat-log")
+        strip = app.query_one("#chat-stream", Static)
+        # strip immediately follows history content, well above pane bottom
+        assert strip.region.y <= log.region.y + log.region.height
+        assert strip.region.y < pane.region.y + pane.region.height - 5
+        assert "STREAMING-NOW" in str(
+            getattr(strip, "_Static__content", "") if not hasattr(
+                getattr(strip, "_Static__content", ""), "markup") else strip._Static__content.markup)
+        gate.set()
