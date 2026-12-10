@@ -11,6 +11,7 @@ from console.events import (
     AgentError, AgentEvent, AgentFinished, AgentStarted, ApprovalRequested,
     DiffProduced, Message, PlanUpdated, ToolCallResult, ToolCallStarted,
 )
+from console.models import ModelSpec
 from console.render import preview, summarize_args
 
 
@@ -218,3 +219,13 @@ class RealRunner(SessionRunner):
 
     async def cancel(self) -> None:
         self._cancelled = True
+
+
+def build_chat_model(spec: ModelSpec, env):
+    """Construct the OpenAI-compatible chat client for a Nebius model alias."""
+    from langchain_openai import ChatOpenAI
+
+    key = env.get(spec.api_key_env)
+    if not key:
+        raise ValueError(f"{spec.api_key_env} is not set; cannot use model '{spec.alias}'")
+    return ChatOpenAI(model=spec.model, base_url=spec.base_url, api_key=key, temperature=0)

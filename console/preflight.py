@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from console.models import discover
+
 REQUIRED = ["REQUESTY_API_KEY", "REQUESTY_BASE_URL", "E2B_API_KEY"]
 
 
@@ -24,3 +26,16 @@ def check_env(env: Mapping[str, str]) -> list[Check]:
 
 def missing(checks: list[Check]) -> list[str]:
     return [c.label for c in checks if not c.ok]
+
+
+def check_models(env: Mapping[str, str]) -> list[Check]:
+    """Validate Nebius credentials and that at least one model pair is configured."""
+    checks: list[Check] = []
+    key_ok = bool(env.get("NEBIUS_API_KEY"))
+    checks.append(Check("NEBIUS_API_KEY", key_ok,
+                        "present" if key_ok else "missing — set NEBIUS_API_KEY in .env"))
+    specs = discover(env)
+    detail = (f"{len(specs)} model(s): {', '.join(sorted(specs))}"
+              if specs else "no NEBIUS_*_MODEL/_BASE_URL pairs found")
+    checks.append(Check("model catalog", bool(specs), detail))
+    return checks
