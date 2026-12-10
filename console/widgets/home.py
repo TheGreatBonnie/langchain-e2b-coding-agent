@@ -10,6 +10,9 @@ from textual.containers import Vertical
 from textual.screen import Screen
 from textual.widgets import Input, Static
 
+from console import commands
+from console.events import AgentStatus
+from console.models import region_of
 from console.preflight import Check
 
 
@@ -33,9 +36,10 @@ class HomeScreen(Screen):
                 yield Static(f"{marker} {c.label}  {c.detail}", classes="muted")
             yield Static(
                 f"model: {self.model_alias}   sandbox: not connected (created on first run)",
-                classes="muted",
+                classes="muted", id="home-model",
             )
             yield Input(placeholder="Describe a task…", id="home-input")
+            yield Static("", id="home-catalog")
             for example in self.examples:
                 yield Static(f"• {example}", classes="muted")
             yield Static(
@@ -51,8 +55,36 @@ class HomeScreen(Screen):
         if callbacks is not None and not callbacks:
             self._push_result_callback(self, None, None)
 
+    def set_model(self, alias: str) -> None:
+        self.model_alias = alias
+        self.query_one("#home-model", Static).update(
+            f"model: {alias}   sandbox: not connected (created on first run)")
+
+    def _show_catalog(self) -> None:
+        app = self.app
+        models = getattr(app, "models", {}) or {}
+        if not models:
+            text = "No Nebius models configured — set NEBIUS_* in .env"
+        else:
+            lines = []
+            for alias, spec in sorted(models.items()):
+                marker = "●" if alias == getattr(app, "current_alias", None) else "○"
+                lines.append(f"{marker} {alias:<20} {spec.model}  [{region_of(spec.base_url)}]")
+            text = "\n".join(lines)
+        self.query_one("#home-catalog", Static).update(text)
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        self.app._enter_console(event.value.strip())
+        text = event.value.strip()
+        cmd = commands.parse(text, AgentStatus.IDLE)
+        if cmd.kind == "model":
+            # Stay on home: picker pushes over home and pops back on dismiss;
+            # direct alias applies in place. No root switch.
+            self.app._change_model(cmd.arg)
+            return
+        if cmd.kind == "models":
+            self._show_catalog()
+            return
+        self.app._enter_console(text)
 
     def action_cancel(self) -> None:
         self.app._enter_console("")

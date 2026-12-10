@@ -323,7 +323,12 @@ class OperatorConsole(App):
         self.selection.set(alias)
         live = self.controller.status in (AgentStatus.RUNNING, AgentStatus.AWAITING_APPROVAL)
         self.notify(f"model → {alias}{' (next run)' if live else ''}")
-        self._refresh_status()
+        if self._main_setup_done:
+            self._refresh_status()
+        elif isinstance(self.screen, HomeScreen):
+            # Main screen not mounted yet (still on home): _refresh_status
+            # queries StatusBar on it and would raise NoMatches.
+            self.screen.set_model(alias)
 
     @work(exclusive=True)
     async def _do_cancel(self) -> None:

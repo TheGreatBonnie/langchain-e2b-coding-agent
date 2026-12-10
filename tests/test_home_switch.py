@@ -72,6 +72,68 @@ async def test_default_no_home_legacy_main_screen():
         assert app.query_one("#input") is not None
 
 
+ENV_TWO_MODELS = {
+    "E2B_API_KEY": "e", "NEBIUS_API_KEY": "k",
+    "NEBIUS_MODEL": "deepseek-ai/DeepSeek-V4-Pro-0813",
+    "NEBIUS_BASE_URL": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+    "NEBIUS_DEEPSEEK_FLASH_MODEL": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "NEBIUS_DEEPSEEK_FLASH_BASE_URL": "https://api.tokenfactory.us-north1.nebius.com/v1/",
+}
+
+
+def _static_text(widget) -> str:
+    return str(getattr(widget, "_Static__content", "") or "")
+
+
+@pytest.mark.asyncio
+async def test_home_model_picker_stays_on_home():
+    from textual.widgets import Static
+    from console.widgets.model_select import ModelSelectScreen
+
+    app = OperatorConsole(_factory, env=ENV_TWO_MODELS, start_home=True)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, HomeScreen)
+        app.screen.query_one("#home-input").value = "/model"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectScreen)
+        # current=deepseek-pro is highlighted (sorted index 1); up -> deepseek-flash
+        await pilot.press("up")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, HomeScreen)
+        assert app.current_alias == "deepseek-flash"
+        assert "deepseek-flash" in _static_text(app.screen.query_one("#home-model", Static))
+
+
+@pytest.mark.asyncio
+async def test_home_model_direct_arg_stays_on_home():
+    app = OperatorConsole(_factory, env=ENV_TWO_MODELS, start_home=True)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#home-input").value = "/model deepseek-flash"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, HomeScreen)
+        assert app.current_alias == "deepseek-flash"
+
+
+@pytest.mark.asyncio
+async def test_home_models_lists_on_home():
+    from textual.widgets import Static
+
+    app = OperatorConsole(_factory, env=ENV_TWO_MODELS, start_home=True)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#home-input").value = "/models"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, HomeScreen)
+        catalog = _static_text(app.screen.query_one("#home-catalog", Static))
+        assert "deepseek-pro" in catalog and "deepseek-flash" in catalog
+
+
 @pytest.mark.asyncio
 async def test_default_cli_task_does_not_skip_home():
     """Regression: `python -m console` with no task must show home, even
