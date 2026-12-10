@@ -144,6 +144,49 @@ async def test_tool_result_output_appears_in_chat():
 
 
 @pytest.mark.asyncio
+async def test_stream_strip_shows_tail_window_then_finalizes_full():
+    """Long streams render their tail live; finalize writes the whole text."""
+    import asyncio as _asyncio
+
+    from console.events import MessageDelta
+
+    gate = _asyncio.Event()
+    long_text = "\n".join(f"L{i}" for i in range(1, 21))
+
+    class GateRunner:
+        async def stream(self):
+            yield AgentStarted("s", "t", "m")
+            yield MessageDelta("m1", long_text)
+            await gate.wait()
+            yield Message("assistant", long_text, id="m1")
+            yield AgentFinished("done")
+
+        async def resume(self, decision):
+            if False:
+                yield
+
+        async def cancel(self):
+            pass
+
+    app = OperatorConsole(lambda req: GateRunner(), env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.query_one("#input").value = "long answer"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        stream_widget = app.query_one("#chat-stream", Static)
+        content = getattr(stream_widget, "_Static__content", "")
+        live = getattr(content, "markup", None) or str(content)
+        assert "L20" in live and "L1\n" not in live
+        gate.set()
+        await pilot.pause()
+        await pilot.pause()
+        text = history_text(app)
+        assert "L1" in text and "L20" in text
+        assert text.count("L20") == 1
+
+
+@pytest.mark.asyncio
 async def test_user_query_shown_in_chat_before_response():
     def factory(req):
         task = req.task if hasattr(req, "task") else req

@@ -51,8 +51,8 @@ class AgentController:
         self.instruction_history.clear()
         self.status = AgentStatus.RUNNING
         try:
-            self._runner = await self._build_runner(task)
             yield UserMessage(text=task)
+            self._runner = await self._build_runner(task)
             async for event in self._runner.stream():
                 self._apply(event)
                 yield event
@@ -91,8 +91,8 @@ class AgentController:
         brief = self.last_brief
         self.status = AgentStatus.RUNNING
         try:
-            self._runner = await self._build_runner(brief)
             yield UserMessage(text=instruction)
+            self._runner = await self._build_runner(brief)
             async for event in self._runner.stream():
                 self._apply(event)
                 yield event

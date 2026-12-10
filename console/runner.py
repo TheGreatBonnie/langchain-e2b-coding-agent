@@ -1,5 +1,6 @@
 """Agent bridge: protocol, scripted replay runner, and real Deep Agents runner."""
 from __future__ import annotations
+import inspect
 import time
 from dataclasses import dataclass
 from typing import AsyncIterator, Protocol
@@ -187,15 +188,37 @@ class RealRunner(SessionRunner):
         self._last_delta_emit[mid] = now
         return MessageDelta(id=mid, text=buf)
 
-    def _delta_for_chunk(self, chunk) -> list[MessageDelta]:
-        text = _content_text(getattr(chunk, "content", ""))
+    def _delta_for_chunk(self, chunk, ns=None) -> list[MessageDelta]:
+        text = getattr(chunk, "text", None)
+        if not isinstance(text, str) or not text:
+            text = _content_text(getattr(chunk, "content", ""))
         if not text:
             return []
         mid = getattr(chunk, "id", None) or "__stream__"
+        sub_ns = next((s for s in (ns or []) if isinstance(s, str) and s.startswith("tools:")), None)
+        if sub_ns:
+            mid = f"{sub_ns}:{mid}"
         self._streamed_ids.add(mid)
         self._pending_delta[mid] = self._pending_delta.get(mid, "") + text
         flushed = self._flush_delta(mid)
         return [flushed] if flushed else []
+
+    def _make_iter(self, graph_input):
+        """Call graph.astream with v2/subgraphs kwargs when supported."""
+        fn = self._graph.astream
+        try:
+            params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            params = {}
+        has_var = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        kwargs: dict = {"config": self._config}
+        if "stream_mode" in params or has_var:
+            kwargs["stream_mode"] = ["messages", "values"]
+        if "subgraphs" in params or has_var:
+            kwargs["subgraphs"] = True
+        if "version" in params or has_var:
+            kwargs["version"] = "v2"
+        return fn(graph_input, **kwargs)
 
     async def _pump(self, graph_input) -> AsyncIterator[AgentEvent]:
         """Pump graph output: values snapshots (structure) + message chunks
@@ -203,11 +226,14 @@ class RealRunner(SessionRunner):
         values mode for backward compatibility."""
         if self._cancelled:
             return
-        async for item in self._graph.astream(
-                graph_input, stream_mode=["messages", "values"], config=self._config):
+        async for item in self._make_iter(graph_input):
             if self._cancelled:
                 return
-            if isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], str):
+            ns: list = []
+            if isinstance(item, dict) and "type" in item:
+                mode, payload = item.get("type"), item.get("data")
+                ns = item.get("ns") or []
+            elif isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], str):
                 mode, payload = item
             else:
                 mode, payload = "values", item
@@ -215,7 +241,7 @@ class RealRunner(SessionRunner):
                 yield e
             if mode == "messages":
                 chunk = payload[0] if isinstance(payload, tuple) else payload
-                for delta in self._delta_for_chunk(chunk):
+                for delta in self._delta_for_chunk(chunk, ns):
                     yield delta
                 continue
             interrupted = False

@@ -90,7 +90,10 @@ class ChatPane(Vertical):
         self._stream_id = event.id
         self._stream_text += event.text
         if self.is_mounted:
-            self._stream().update(Markdown(self._stream_text))
+            # Tail window: render only the latest lines so the strip always
+            # shows current output (full buffer finalizes into history).
+            tail = "\n".join(self._stream_text.splitlines()[-12:])
+            self._stream().update(Markdown(tail))
 
     def add_tool_result(self, event: ToolCallResult) -> None:
         """Stepwise transcript line (mirrors headless tool panels, dimmed)."""

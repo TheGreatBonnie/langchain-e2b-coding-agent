@@ -1,6 +1,6 @@
 import pytest
 from console.controller import AgentController
-from console.events import AgentError, AgentFinished, ApprovalRequested, ToolCallStarted
+from console.events import AgentError, AgentFinished, ApprovalRequested, ToolCallStarted, UserMessage
 from console.runner import ScriptedRunner, ApprovalDecision
 from console.events import AgentStatus
 
@@ -46,8 +46,10 @@ async def test_start_factory_exception_becomes_agent_error():
 
     ctrl = AgentController(boom_factory)
     got = [e async for e in ctrl.start("x")]
-    assert len(got) == 1 and isinstance(got[0], AgentError)
-    assert "boom" in got[0].message
+    # User echo is emitted BEFORE the factory runs (immediate feedback);
+    # factory failure then surfaces as the second event.
+    assert len(got) == 2 and isinstance(got[0], UserMessage)
+    assert isinstance(got[1], AgentError) and "boom" in got[1].message
     assert ctrl.status == AgentStatus.ERROR
     assert ctrl.last_error is not None and "boom" in ctrl.last_error
 

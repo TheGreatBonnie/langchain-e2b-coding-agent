@@ -264,3 +264,43 @@ def test_real_runner_builds_with_fake_backend():
         async def aread(self, *a, **k): ...
     r = RealRunner(model="fake-model", sandbox=FakeSandbox(), backend=FakeBackend(), build_graph=False)
     assert r.backend is not None
+
+
+@pytest.mark.asyncio
+async def test_runner_streams_v2_messages_with_subgraphs():
+    """Canonical LangChain streaming: v2 dict chunks + subgraphs=True."""
+    from langchain_core.messages import AIMessage, AIMessageChunk
+
+    from console.events import Message, MessageDelta
+    from console.runner import RealRunner
+
+    class FakeGraphV2:
+        def __init__(self): self.kwargs = {}
+        async def astream(self, _input, **kwargs):
+            self.kwargs = kwargs
+            yield {"type": "messages", "ns": [],
+                   "data": (AIMessageChunk(content="Hel", id="m1"), {"langgraph_node": "model"})}
+            yield {"type": "messages", "ns": [],
+                   "data": (AIMessageChunk(content="lo", id="m1"), {})}
+            yield {"type": "messages", "ns": ["tools:researcher"],
+                   "data": (AIMessageChunk(content="sub", id="s1"), {})}
+            yield {"type": "values", "ns": [],
+                   "data": {"messages": [AIMessage(content="Hello", id="m1")]}}
+
+    class FakeBackend:
+        async def aread(self, *a, **k): ...
+
+    graph = FakeGraphV2()
+    runner = RealRunner(model="fake", sandbox=object(), backend=FakeBackend(), build_graph=False)
+    runner._graph = graph
+    runner._task = "t"
+    events = [e async for e in runner.stream()]
+    assert graph.kwargs.get("subgraphs") is True
+    assert graph.kwargs.get("version") == "v2"
+    deltas = [e for e in events if isinstance(e, MessageDelta)]
+    main_deltas = "".join(d.text for d in deltas if d.id == "m1")
+    assert main_deltas == "Hello"
+    sub_deltas = [d for d in deltas if "tools:researcher" in d.id]
+    assert sub_deltas and sub_deltas[0].text == "sub"
+    messages = [e for e in events if isinstance(e, Message)]
+    assert messages and messages[-1].text == "Hello"
