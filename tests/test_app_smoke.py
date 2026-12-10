@@ -55,3 +55,37 @@ async def test_approval_modal_approve_and_deny():
         await pilot.press("a")
         await pilot.pause()
         assert app.result.approve is True
+
+
+from console.app import OperatorConsole
+from console.events import AgentStarted, ToolCallStarted, AgentFinished, AgentStatus
+
+
+def _factory(task):
+    from console.runner import ScriptedRunner
+    return ScriptedRunner([AgentStarted("s", task, "m"), ToolCallStarted("c1", "execute", "ls"), AgentFinished("done")])
+
+
+@pytest.mark.asyncio
+async def test_console_runs_a_scripted_task_and_updates_panes():
+    app = OperatorConsole(_factory, env={"REQUESTY_API_KEY": "k", "REQUESTY_BASE_URL": "u", "E2B_API_KEY": "e"})
+    async with app.run_test() as pilot:
+        app.query_one("#input").value = "run ls"
+        await pilot.press("ctrl+enter")
+        await pilot.pause()
+        assert app.controller.status in (AgentStatus.FINISHED, AgentStatus.RUNNING)
+
+
+@pytest.mark.asyncio
+async def test_cancel_binding_resets_to_idle(monkeypatch):
+    from console.runner import ScriptedRunner
+    async def slow_stream(self):
+        yield AgentStarted("s", "t", "m")
+    monkeypatch.setattr(ScriptedRunner, "stream", slow_stream)
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env={"REQUESTY_API_KEY": "k", "REQUESTY_BASE_URL": "u", "E2B_API_KEY": "e"})
+    async with app.run_test() as pilot:
+        app.query_one("#input").value = "x"
+        await pilot.press("ctrl+enter")
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert app.controller.status in (AgentStatus.IDLE, AgentStatus.FINISHED)

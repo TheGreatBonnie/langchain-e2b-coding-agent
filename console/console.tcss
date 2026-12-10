@@ -2,3 +2,11 @@
 Screen { layout: vertical; }
 #main { layout: horizontal; height: 1fr; }
 #right { width: 45%; }
+StatusBar { height: 1; background: $surface; }
+ChatPane { width: 1fr; border: round $primary; }
+#right { width: 45%; }
+ToolLogPane { height: 1fr; border: round $primary; }
+TabbedContent { height: 1fr; }
+#approval { padding: 1 2; background: $surface; border: thick $warning; width: 70; height: auto; }
+#approval .title { text-style: bold; }
+#approval .risk { color: $error; }
