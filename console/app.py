@@ -7,7 +7,7 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.message import Message as TMessage
-from textual.widgets import Footer, Header, Input, TabbedContent, TabPane
+from textual.widgets import Footer, Header, Input, Static, TabbedContent, TabPane
 from textual.screen import Screen
 
 from console import commands
@@ -45,7 +45,9 @@ def _main_layout():
     with Horizontal(id="main"):
         with Vertical(id="left"):
             yield ChatPane()
-            yield InputPane()
+            with Vertical(id="prompt-box"):
+                yield InputPane()
+                yield Static("", id="prompt-model", classes="muted")
         with Vertical(id="right"):
             yield ToolLogPane()
             with TabbedContent():
@@ -185,6 +187,10 @@ class OperatorConsole(App):
         self._main_setup_done = True
         q = (screen or self).query_one
         q(StatusBar).update_status(AgentStatus.IDLE, self.current_alias, None, 0, 0)
+        try:
+            q("#prompt-model", Static).update(f"console · {self.current_alias}")
+        except Exception:  # noqa: BLE001 - prompt box always exists on main layout
+            pass
         checks = [c for c in check_env(self.env) if c.label == "E2B_API_KEY"] + check_models(self.env)
         self.preflight_checks = checks
         self.missing_checks = [c for c in checks if not c.ok]
@@ -313,6 +319,10 @@ class OperatorConsole(App):
         done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
         self.query_one(StatusBar).update_status(
             self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos))
+        try:
+            self.query_one("#prompt-model", Static).update(f"console · {self.current_alias}")
+        except Exception:  # noqa: BLE001 - main screen may be unmounted (home active)
+            pass
 
     def _list_models(self) -> None:
         if not self.models:

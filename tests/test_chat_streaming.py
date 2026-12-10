@@ -328,9 +328,33 @@ async def test_input_box_within_chat_column():
         await pilot.pause()
         inp = app.query_one("#input")
         chat = app.query_one(ChatPane)
-        assert inp.region.width == chat.region.width
+        # Input lives in #prompt-box inside the chat column (small side
+        # margins), so it is slightly narrower than the column, not full-width.
+        assert chat.region.width - 4 <= inp.region.width < chat.region.width
         assert inp.region.width < 120
-        assert inp.region.x == chat.region.x
+        assert chat.region.x <= inp.region.x < chat.region.x + chat.region.width
+
+
+@pytest.mark.asyncio
+async def test_input_in_prompt_box_no_focus_border_with_bottom_margin():
+    """OpenCode-style prompt: input inside filled #prompt-box, no tall focus
+    border, model line inside the box, margin below the box."""
+    from textual.widgets import Footer, Static
+
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        inp = app.query_one("#input")
+        assert "tall" not in str(inp.styles.border)
+        box = app.query_one("#prompt-box")
+        assert box.region.x <= inp.region.x
+        assert box.region.y <= inp.region.y
+        assert inp.region.x + inp.region.width <= box.region.x + box.region.width
+        assert inp.region.y + inp.region.height <= box.region.y + box.region.height
+        footer = app.query_one(Footer)
+        assert footer.region.y - (box.region.y + box.region.height) >= 1
+        model_line = app.query_one("#prompt-model", Static)
+        assert "deepseek-pro" in str(getattr(model_line, "_Static__content", "") or "")
 
 
 @pytest.mark.asyncio
