@@ -10,3 +10,5 @@ TabbedContent { height: 1fr; }
 #approval { padding: 1 2; background: $surface; border: thick $warning; width: 70; height: auto; }
 #approval .title { text-style: bold; }
 #approval .risk { color: $error; }
+#first-run { padding: 1 2; background: $surface; border: thick $warning; width: 70; height: auto; }
+#first-run .title { text-style: bold; }

@@ -42,11 +42,13 @@ class OperatorConsole(App):
                 ("ctrl+q", "quit", "Quit")]
 
     def __init__(self, runner_factory: Callable[[str], SessionRunner], *,
-                 demo: bool = False, env: Mapping[str, str] | None = None):
+                 demo: bool = False, first_run: bool = False,
+                 env: Mapping[str, str] | None = None):
         super().__init__()
         import os
         self.runner_factory = runner_factory
         self.demo = demo
+        self.first_run = first_run
         self.env = dict(os.environ) if env is None else dict(env)
         self.controller = AgentController(runner_factory)
         self.sandbox_id: str | None = None
@@ -73,6 +75,8 @@ class OperatorConsole(App):
         self.query_one(ChatPane).show_welcome({"checks": checks, "examples": EXAMPLES})
         if missing(checks):
             self.notify(f"Missing: {', '.join(missing(checks))}", severity="warning")
+        if self.first_run and not self.demo:
+            self.push_screen(FirstRunScreen())
 
     def _post(self, event: AgentEvent) -> None:
         self.post_message(AgentEventMessage(event))

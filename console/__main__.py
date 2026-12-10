@@ -25,7 +25,18 @@ def main() -> None:
     args = parser.parse_args()
     task = " ".join(args.task)
     factory = _demo_factory if args.demo else _real_factory
-    OperatorConsole(factory, demo=args.demo).run()
+    first_run = False
+    if not args.demo:
+        from pathlib import Path
+        sentinel = Path.home() / ".config" / "coding-agent" / "first-run-seen"
+        first_run = not sentinel.exists()
+        if first_run:
+            try:
+                sentinel.parent.mkdir(parents=True, exist_ok=True)
+                sentinel.write_text("1\n")
+            except OSError:
+                pass
+    OperatorConsole(factory, demo=args.demo, first_run=first_run).run()
 
 
 def _real_factory(task: str):  # pragma: no cover - requires E2B credentials

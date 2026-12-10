@@ -34,3 +34,17 @@ async def test_demo_entry_starts_scripted_run():
         await pilot.press("ctrl+enter")
         await pilot.pause()
         assert app.controller.status.value in ("finished", "running")
+
+
+@pytest.mark.asyncio
+async def test_first_run_flag_shows_modal():
+    from console.app import OperatorConsole
+    from console.runner import ScriptedRunner
+    app = OperatorConsole(lambda t: ScriptedRunner([]), demo=False, first_run=True,
+                          env={"REQUESTY_API_KEY": "k", "REQUESTY_BASE_URL": "u", "E2B_API_KEY": "e"})
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, FirstRunScreen)
+        await pilot.press("enter")
+        await pilot.pause()
+        assert not isinstance(app.screen, FirstRunScreen)
