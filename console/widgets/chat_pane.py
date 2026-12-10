@@ -105,11 +105,6 @@ class ChatPane(VerticalScroll):
         self._stream().update(Text(text, style="dim italic") if text else "")
         self._scroll_bottom()
 
-    def add_progress(self, text: str) -> None:
-        self.clear_welcome()
-        self._log().write(Text(f"• {text}", style="dim"))
-        self._scroll_bottom()
-
     def add_delta(self, event: MessageDelta) -> None:
         self._activity = None
         self.clear_welcome()

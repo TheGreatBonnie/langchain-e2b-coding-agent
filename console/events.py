@@ -47,12 +47,6 @@ class UserMessage(AgentEvent):
 
 
 @dataclass(frozen=True)
-class ProgressMessage(AgentEvent):
-    """Human-readable progress narration (sandbox setup, uploads, ...)."""
-    text: str
-
-
-@dataclass(frozen=True)
 class PlanUpdated(AgentEvent):
     todos: list[dict] = field(default_factory=list)
 

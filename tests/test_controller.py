@@ -163,23 +163,3 @@ async def test_steer_emits_user_message_with_instruction():
     got = [e async for e in ctrl.steer("use pytest instead")]
     users = [e for e in got if isinstance(e, UserMessage)]
     assert users and users[0].text == "use pytest instead"
-
-
-@pytest.mark.asyncio
-async def test_progress_events_emitted_during_factory_build():
-    """Factory emit_progress() calls surface as ProgressMessage events in order."""
-    from console.events import AgentFinished as AF, ProgressMessage, UserMessage
-    from console.progress import emit_progress
-
-    def factory(task):
-        emit_progress("Creating sandbox…")
-        emit_progress("Uploading config (tarball)…")
-        return ScriptedRunner([AF("ok")])
-
-    ctrl = AgentController(factory)
-    got = [e async for e in ctrl.start("x")]
-    kinds = [type(e).__name__ for e in got]
-    assert kinds[0] == "UserMessage"
-    progress = [e for e in got if isinstance(e, ProgressMessage)]
-    assert [p.text for p in progress] == ["Creating sandbox…", "Uploading config (tarball)…"]
-    assert isinstance(got[-1], AF)
