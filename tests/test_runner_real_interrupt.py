@@ -304,3 +304,40 @@ async def test_runner_streams_v2_messages_with_subgraphs():
     assert sub_deltas and sub_deltas[0].text == "sub"
     messages = [e for e in events if isinstance(e, Message)]
     assert messages and messages[-1].text == "Hello"
+
+
+@pytest.mark.asyncio
+async def test_runner_emits_tool_call_early_from_tool_call_chunks():
+    """tool_call_chunks surface ToolCallStarted before the values snapshot;
+    updates-mode chunks are consumed; stream_mode includes updates."""
+    from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
+
+    from console.events import ToolCallStarted
+    from console.runner import RealRunner
+
+    class FakeGraph:
+        def __init__(self): self.kwargs = {}
+        async def astream(self, _input, **kwargs):
+            self.kwargs = kwargs
+            yield {"type": "messages", "ns": [], "data": (
+                AIMessageChunk(content="", id="m1", tool_call_chunks=[
+                    {"name": "execute", "id": "c1", "args": "{\"com", "index": 0, "type": "tool_call_chunk"}]), {})}
+            yield {"type": "updates", "ns": [], "data": {"tools": {"messages": [
+                ToolMessage(content="ok-output", tool_call_id="c1", name="execute", id="t1")]}}}
+            yield {"type": "values", "ns": [], "data": {"messages": [
+                AIMessage(content="", id="m1", tool_calls=[{"id": "c1", "name": "execute", "args": {"command": "ls"}}]),
+                ToolMessage(content="ok-output", tool_call_id="c1", name="execute", id="t1")]}}
+
+    class FakeBackend:
+        async def aread(self, *a, **k): ...
+
+    graph = FakeGraph()
+    runner = RealRunner(model="fake", sandbox=object(), backend=FakeBackend(), build_graph=False)
+    runner._graph = graph
+    runner._task = "t"
+    events = [e async for e in runner.stream()]
+    assert "updates" in graph.kwargs.get("stream_mode", [])
+    started = [e for e in events if isinstance(e, ToolCallStarted)]
+    assert started and started[0].id == "c1" and started[0].name == "execute"
+    # early chunk-started precedes the values-snapshot ToolCallStarted duplicate
+    assert events.index(started[0]) < 3

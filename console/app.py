@@ -13,9 +13,9 @@ from textual.screen import Screen
 from console import commands
 from console.controller import AgentController
 from console.events import (
-    AgentError, AgentEvent, AgentStarted, AgentStatus, ApprovalRequested,
+    AgentError, AgentEvent, AgentFinished, AgentStarted, AgentStatus, ApprovalRequested,
     DiffProduced, Message, MessageDelta, PlanUpdated, ToolCallResult, ToolCallStarted,
-    UserMessage,
+    UserMessage, ProgressMessage,
 )
 from console.models import (
     DEFAULT_ALIAS, ModelSelection, ProjectSelection, UnknownModelError, discover, region_of, resolve,
@@ -223,21 +223,29 @@ class OperatorConsole(App):
         chat = self.query_one(ChatPane)
         if isinstance(event, UserMessage):
             chat.add_user_message(event.text)
+            chat.set_activity("Thinking…")
+        elif isinstance(event, ProgressMessage):
+            chat.add_progress(event.text)
         elif isinstance(event, Message):
             chat.add_event(event)
         elif isinstance(event, MessageDelta):
             chat.add_delta(event)
         elif isinstance(event, AgentStarted):
             chat.clear_welcome()
+            chat.set_activity("Thinking…")
             if event.sandbox_id:
                 self.sandbox_id = event.sandbox_id
         elif isinstance(event, PlanUpdated):
             self.query_one(PlanPane).render_todos(event.todos)
         elif isinstance(event, ToolCallStarted):
             self.query_one(ToolLogPane).upsert_started(event)
+            chat.set_activity(f"Running {event.name}…")
         elif isinstance(event, ToolCallResult):
             self.query_one(ToolLogPane).upsert_result(event)
             chat.add_tool_result(event)
+            chat.set_activity("Thinking…")
+        elif isinstance(event, AgentFinished):
+            chat.set_activity(None)
         elif isinstance(event, DiffProduced):
             self.query_one(DiffPane).add_diff(event)
         done = sum(1 for t in self.controller.todos if t.get("status") == "completed")

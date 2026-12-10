@@ -220,3 +220,55 @@ async def test_right_panes_are_sidebar_width():
         chat = app.query_one(ChatPane)
         assert right.region.width <= 34
         assert chat.region.width >= 80
+
+
+@pytest.mark.asyncio
+async def test_thinking_indicator_shows_until_first_message():
+    import asyncio as _asyncio
+
+    from textual.widgets import Static
+
+    gate = _asyncio.Event()
+
+    class GateRunner:
+        async def stream(self):
+            yield AgentStarted("s", "t", "m")
+            await gate.wait()
+            yield Message("assistant", "after thinking")
+            yield AgentFinished("done")
+
+        async def resume(self, decision):
+            if False:
+                yield
+
+        async def cancel(self):
+            pass
+
+    app = OperatorConsole(lambda req: GateRunner(), env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.query_one("#input").value = "hello"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        content = getattr(app.query_one("#chat-stream", Static), "_Static__content", "")
+        live = getattr(content, "markup", None) or str(content or "")
+        assert "Thinking" in live
+        gate.set()
+        await pilot.pause()
+        await pilot.pause()
+        content = getattr(app.query_one("#chat-stream", Static), "_Static__content", "")
+        assert str(getattr(content, "markup", None) or content or "") == ""
+
+
+@pytest.mark.asyncio
+async def test_tool_log_shows_elapsed():
+    from console.events import ToolCallResult, ToolCallStarted
+    from console.widgets.tool_log import ToolLogPane
+
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        pane = app.query_one(ToolLogPane)
+        pane.upsert_started(ToolCallStarted("c1", "execute", "ls"))
+        pane.upsert_result(ToolCallResult("c1", True, exit_code=0))
+        elapsed = str(pane.get_cell_at((0, 4)))
+        assert elapsed.endswith("s")

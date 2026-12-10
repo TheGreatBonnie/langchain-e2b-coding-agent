@@ -93,11 +93,11 @@ def _content_text(content) -> str:
     return text if isinstance(text, str) else ""
 
 
-def _snapshot_to_events(snapshot: dict, seen_ids: set[str]) -> list[AgentEvent]:
-    """Normalize one LangGraph state snapshot into AgentEvents (dedup by message id)."""
+def _messages_to_events(messages, seen_ids: set[str]) -> list[AgentEvent]:
+    """Normalize individual messages (values snapshots and updates alike)."""
     events: list[AgentEvent] = []
 
-    for msg in snapshot.get("messages", []):
+    for msg in messages:
         mid = _field(msg, "id")
         if mid and mid in seen_ids:
             continue
@@ -119,8 +119,17 @@ def _snapshot_to_events(snapshot: dict, seen_ids: set[str]) -> list[AgentEvent]:
         if role == "tool":
             status = _field(msg, "status", "success") or "success"
             tid = _field(msg, "tool_call_id") or mid or ""
+            kwargs = _field(msg, "additional_kwargs") or {}
+            exit_code = kwargs.get("exit_code") if isinstance(kwargs, dict) else None
             events.append(ToolCallResult(
-                id=str(tid), ok=status != "error", output_tail=preview(text, 200)))
+                id=str(tid), ok=status != "error", exit_code=exit_code,
+                output_tail=preview(text, 200), name=str(_field(msg, "name") or "")))
+    return events
+
+
+def _snapshot_to_events(snapshot: dict, seen_ids: set[str]) -> list[AgentEvent]:
+    """Normalize one LangGraph state snapshot into AgentEvents (dedup by message id)."""
+    events = _messages_to_events(snapshot.get("messages", []), seen_ids)
 
     todos = snapshot.get("todos")
     if todos:
@@ -158,6 +167,7 @@ class RealRunner(SessionRunner):
         self._seen: set[str] = set()
         self._pending_count = 1
         self._streamed_ids: set[str] = set()
+        self._tool_started_ids: set[str] = set()
         self._pending_delta: dict[str, str] = {}
         self._last_delta_emit: dict[str, float] = {}
         self._diff_queue: list[AgentEvent] = []
@@ -213,12 +223,26 @@ class RealRunner(SessionRunner):
         has_var = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
         kwargs: dict = {"config": self._config}
         if "stream_mode" in params or has_var:
-            kwargs["stream_mode"] = ["messages", "values"]
+            kwargs["stream_mode"] = ["messages", "updates", "values"]
         if "subgraphs" in params or has_var:
             kwargs["subgraphs"] = True
         if "version" in params or has_var:
             kwargs["version"] = "v2"
         return fn(graph_input, **kwargs)
+
+    async def _emit_all(self, evts: list[AgentEvent]) -> AsyncIterator[AgentEvent]:
+        """Yield normalized events: flush final delta before completed
+        Messages, track tool-call starts and approval counts."""
+        for e in evts:
+            if isinstance(e, Message) and e.id and e.id in self._streamed_ids:
+                flushed = self._flush_delta(e.id, force=True)
+                if flushed:
+                    yield flushed
+            if isinstance(e, ToolCallStarted) and e.id:
+                self._tool_started_ids.add(e.id)
+            if isinstance(e, ApprovalRequested):
+                self._pending_count = max(1, len(e.actions))
+            yield e
 
     async def _pump(self, graph_input) -> AsyncIterator[AgentEvent]:
         """Pump graph output: values snapshots (structure) + message chunks
@@ -241,18 +265,29 @@ class RealRunner(SessionRunner):
                 yield e
             if mode == "messages":
                 chunk = payload[0] if isinstance(payload, tuple) else payload
+                for tc in getattr(chunk, "tool_call_chunks", None) or []:
+                    tname = tc.get("name") if isinstance(tc, dict) else getattr(tc, "name", None)
+                    cid = tc.get("id") if isinstance(tc, dict) else getattr(tc, "id", None)
+                    if tname and cid and str(cid) not in self._tool_started_ids:
+                        self._tool_started_ids.add(str(cid))
+                        yield ToolCallStarted(id=str(cid), name=tname, args_preview="")
                 for delta in self._delta_for_chunk(chunk, ns):
                     yield delta
                 continue
-            interrupted = False
-            for e in _snapshot_to_events(payload, self._seen):
-                if isinstance(e, Message) and e.id and e.id in self._streamed_ids:
-                    flushed = self._flush_delta(e.id, force=True)
-                    if flushed:
-                        yield flushed
-                if isinstance(e, ApprovalRequested):
-                    self._pending_count = max(1, len(e.actions))
-                    interrupted = True
+            if mode == "updates":
+                upd_events: list[AgentEvent] = []
+                if isinstance(payload, dict):
+                    for _node, upd in payload.items():
+                        if isinstance(upd, dict):
+                            upd_events.extend(_messages_to_events(upd.get("messages") or [], self._seen))
+                            if upd.get("todos"):
+                                upd_events.append(PlanUpdated(todos=list(upd["todos"])))
+                async for e in self._emit_all(upd_events):
+                    yield e
+                continue
+            evts = _snapshot_to_events(payload, self._seen)
+            interrupted = any(isinstance(e, ApprovalRequested) for e in evts)
+            async for e in self._emit_all(evts):
                 yield e
             if interrupted:
                 return

@@ -24,6 +24,7 @@ class ChatPane(Vertical):
         self._welcomed = False
         self._stream_id: str | None = None
         self._stream_text = ""
+        self._activity: str | None = None
 
     def compose(self) -> ComposeResult:
         yield RichLog(id="chat-log")
@@ -38,6 +39,7 @@ class ChatPane(Vertical):
     def _reset_stream(self) -> None:
         self._stream_id = None
         self._stream_text = ""
+        self._activity = None
         if self.is_mounted:
             self._stream().update("")
 
@@ -82,7 +84,19 @@ class ChatPane(Vertical):
             else:
                 self._log().write(Markdown(event.text))
 
+    def set_activity(self, text: str | None) -> None:
+        """Show a thinking/activity line in the stream strip (when not streaming)."""
+        self._activity = text
+        if self._stream_text or not self.is_mounted:
+            return
+        self._stream().update(Text(text, style="dim italic") if text else "")
+
+    def add_progress(self, text: str) -> None:
+        self.clear_welcome()
+        self._log().write(Text(f"• {text}", style="dim"))
+
     def add_delta(self, event: MessageDelta) -> None:
+        self._activity = None
         self.clear_welcome()
         if self._stream_id is not None and self._stream_id != event.id and self._stream_text:
             self._log().write(Markdown(self._stream_text))
