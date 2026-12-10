@@ -526,3 +526,72 @@ async def test_chat_log_wraps_instead_of_horizontal_overflow():
         # so the horizontal scrollbar is suppressed via scrollbar-size: 0 1.
         assert log.virtual_size.width <= log.size.width
         assert log.styles.scrollbar_size_horizontal == 0
+
+
+@pytest.mark.asyncio
+async def test_plan_pane_colored_leaves_with_status_words():
+    from console.widgets.plan import PlanPane
+
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        pane = app.query_one(PlanPane)
+        pane.render_todos([
+            {"content": "Build skeleton", "status": "in_progress"},
+            {"content": "Write tests", "status": "completed"},
+            {"content": "Ship it", "status": "pending"},
+        ])
+        labels = [str(child.label) for child in pane.root.children]
+        assert any("Build skeleton" in t and "[in_progress]" in t for t in labels)
+        assert any("Write tests" in t and "[completed]" in t for t in labels)
+        styles = {
+            span.style
+            for child in pane.root.children
+            for span in getattr(child.label, "spans", [])
+        }
+        assert "yellow" in styles and "green" in styles
+
+
+@pytest.mark.asyncio
+async def test_chat_plan_block_once_and_planning_activity():
+    import asyncio as _asyncio
+
+    from console.events import PlanUpdated
+    from textual.widgets import Static
+
+    gate = _asyncio.Event()
+    todos_v1 = [{"content": "Build skeleton", "status": "in_progress"},
+                {"content": "Write tests", "status": "pending"}]
+
+    class PlanRunner:
+        async def stream(self):
+            yield AgentStarted("s", "t", "m")
+            yield PlanUpdated(list(todos_v1))
+            yield PlanUpdated(list(todos_v1))  # duplicate snapshot: deduped in chat
+            await gate.wait()
+            yield Message("assistant", "after planning")
+            yield AgentFinished("done")
+
+        async def resume(self, decision):
+            if False:
+                yield
+
+        async def cancel(self):
+            pass
+
+    app = OperatorConsole(lambda req: PlanRunner(), env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.query_one("#input").value = "build it"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        text = history_text(app)
+        assert text.count("📋 Plan") == 1
+        assert "Build skeleton" in text and "[in_progress]" in text
+        strip = app.query_one("#chat-stream", Static)
+        content = getattr(strip, "_Static__content", "")
+        live = getattr(content, "markup", None) or str(content or "")
+        assert "Planning:" in live and "Build skeleton" in live
+        gate.set()
+        await pilot.pause()
+        await pilot.pause()

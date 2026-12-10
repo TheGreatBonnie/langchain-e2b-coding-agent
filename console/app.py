@@ -138,6 +138,7 @@ class OperatorConsole(App):
         self._via_home = False
         self._pending_home_task: str | None = None
         self._main_setup_done = False
+        self._last_plan_key: str | None = None
         self._main_screen = ConsoleScreen()
         self._home_screen = HomeScreen(self.preflight_checks, self.current_alias, EXAMPLES,
                                        project_name=self.project_selection.name)
@@ -243,6 +244,17 @@ class OperatorConsole(App):
                 self.sandbox_id = event.sandbox_id
         elif isinstance(event, PlanUpdated):
             self.query_one(PlanPane).render_todos(event.todos)
+            key = repr(event.todos)
+            if key != self._last_plan_key:
+                self._last_plan_key = key
+                if event.todos:
+                    chat.add_plan_block(event.todos)
+                active = next(
+                    (str(t.get("content", "")) for t in event.todos
+                     if str(t.get("status")) == "in_progress"),
+                    None,
+                )
+                chat.set_activity(f"Planning: {active[:40]}…" if active else "Thinking…")
         elif isinstance(event, ToolCallStarted):
             chat.set_activity(f"Running {event.name}…")
         elif isinstance(event, ToolCallResult):

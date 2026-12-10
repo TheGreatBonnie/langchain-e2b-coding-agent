@@ -13,6 +13,7 @@ from rich.markdown import Markdown
 from rich.text import Text
 
 from console.events import AgentEvent, Message, MessageDelta, ToolCallResult
+from console.render import TODO_STATUS_COLORS, TODO_STATUS_ICONS
 from console.widgets.welcome import welcome_text
 
 
@@ -177,6 +178,21 @@ class ChatPane(VerticalScroll):
     def add_progress(self, text: str) -> None:
         self.clear_welcome()
         self._log().write(Text(f"• {text}", style="dim"))
+        self._scroll_bottom()
+
+    def add_plan_block(self, todos: list[dict]) -> None:
+        """Inline plan block in the transcript (mirrors AgentDisplay._render_todos)."""
+        self.clear_welcome()
+        log = self._log()
+        log.write(Text("📋 Plan", style="bold white"))
+        for todo in todos:
+            status = str(todo.get("status", "pending"))
+            color = TODO_STATUS_COLORS.get(status, "white")
+            icon = TODO_STATUS_ICONS.get(status, "•")
+            line = Text()
+            line.append(f"{icon} {todo.get('content', '')}", style=color)
+            line.append(f" [{status}]", style="dim")
+            log.write(line)
         self._scroll_bottom()
 
     def add_tool_result(self, event: ToolCallResult) -> None:
