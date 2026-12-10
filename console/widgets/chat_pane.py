@@ -1,11 +1,15 @@
 from textual.widgets import RichLog
 from rich.markdown import Markdown
 from console.events import AgentEvent, Message
+from console.widgets.welcome import welcome_text
 
 
 class ChatPane(RichLog):
     def show_welcome(self, data: dict) -> None:
         self.clear()
+        if "checks" in data:
+            self.write(welcome_text(data["checks"], data.get("examples", [])))
+            return
         self.write(Markdown("# 👋 Welcome\n\nConnect a sandbox, then describe a task below."))
         for task in data.get("examples", []):
             self.write(f" • {task}")

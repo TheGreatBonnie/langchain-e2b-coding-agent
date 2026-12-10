@@ -23,6 +23,7 @@ from console.widgets.input_pane import InputPane
 from console.widgets.plan import PlanPane
 from console.widgets.status_bar import StatusBar
 from console.widgets.tool_log import ToolLogPane
+from console.widgets.welcome import FirstRunScreen
 
 EXAMPLES = ["Write tests for main.py", "Fix the off-by-one in pagination",
             "Use task(researcher) to study async SQLAlchemy"]
@@ -69,7 +70,7 @@ class OperatorConsole(App):
     def on_mount(self) -> None:
         self.query_one(StatusBar).update_status(AgentStatus.IDLE, "unset", None, 0, 0)
         checks = check_env(self.env)
-        self.query_one(ChatPane).show_welcome({"examples": EXAMPLES})
+        self.query_one(ChatPane).show_welcome({"checks": checks, "examples": EXAMPLES})
         if missing(checks):
             self.notify(f"Missing: {', '.join(missing(checks))}", severity="warning")
 
@@ -137,4 +138,4 @@ class OperatorConsole(App):
         self.notify("Connect requested")
 
     def action_toggle_help(self) -> None:
-        self.notify("ctrl+enter run · ctrl+c cancel · ctrl+g connect · /help")
+        self.push_screen(FirstRunScreen())
