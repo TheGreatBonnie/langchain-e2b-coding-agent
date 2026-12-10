@@ -21,6 +21,11 @@ def _demo_factory(task: str):
 
 
 def main() -> None:
+    from dotenv import find_dotenv, load_dotenv
+    dotenv_path = find_dotenv(usecwd=True)
+    if dotenv_path:
+        load_dotenv(dotenv_path)
+
     parser = argparse.ArgumentParser(prog="console")
     parser.add_argument("task", nargs="*", default=["Explore the current codebase and suggest improvements"])
     parser.add_argument("--demo", action="store_true")

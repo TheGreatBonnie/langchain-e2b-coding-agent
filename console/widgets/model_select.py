@@ -31,7 +31,8 @@ class ModelSelectScreen(ModalScreen[str]):
 
     def on_mount(self) -> None:
         options = self.query_one(OptionList)
-        options.highlighted = 0
+        aliases = sorted(self.specs)
+        options.highlighted = aliases.index(self.current) if self.current in aliases else 0
         options.focus()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:

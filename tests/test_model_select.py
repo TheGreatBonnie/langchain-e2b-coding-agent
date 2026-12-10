@@ -28,3 +28,54 @@ async def test_picker_dismisses_with_highlighted_alias():
         await pilot.press("enter")
         await pilot.pause()
         assert app.picked in specs
+
+
+@pytest.mark.asyncio
+async def test_picker_highlights_current_alias():
+    specs = discover(ENV)
+
+    class A(App):
+        def on_mount(self):
+            self.push_screen(ModelSelectScreen(specs, "deepseek-pro"), self._got)
+
+        def _got(self, alias):
+            self.picked = alias
+
+    app = A()
+    async with app.run_test() as pilot:
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.picked == "deepseek-pro"
+
+
+def test_main_loads_dotenv_before_discovering_models(tmp_path, monkeypatch):
+    import os
+    import sys
+    import console.__main__ as entry
+
+    captured = {}
+
+    class FakeConsole:
+        def __init__(self, factory, **kwargs):
+            captured["factory"] = factory
+            captured.update(kwargs)
+
+        def run(self):
+            pass
+
+    monkeypatch.setattr(entry, "OperatorConsole", FakeConsole)
+    monkeypatch.setattr(sys, "argv", ["console", "--demo"])
+    for key in [k for k in os.environ if k.startswith("NEBIUS_")]:
+        monkeypatch.delenv(key, raising=False)
+    (tmp_path / ".env").write_text(
+        "NEBIUS_API_KEY=k\n"
+        "NEBIUS_DEEPSEEK_FLASH_MODEL=deepseek-ai/DeepSeek-V4.1-Flash-1017\n"
+        "NEBIUS_DEEPSEEK_FLASH_BASE_URL=https://api.tokenfactory.us-north1.nebius.com/v1/\n"
+    )
+    monkeypatch.chdir(tmp_path)
+
+    entry.main()
+
+    assert captured["model_selection"].alias == "deepseek-flash"
+    assert captured["first_run"] is False
+    assert captured["demo"] is True
