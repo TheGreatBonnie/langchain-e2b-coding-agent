@@ -135,6 +135,21 @@ async def test_home_models_lists_on_home():
 
 
 @pytest.mark.asyncio
+async def test_home_layout_wordmark_above_input_model_below():
+    """OpenCode-style home: wordmark only above the input; model line below."""
+    from textual.widgets import Static
+
+    app = OperatorConsole(_factory, env=ENV, start_home=True)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        logo = app.screen.query_one(".logo", Static)
+        inp = app.screen.query_one("#home-input")
+        model = app.screen.query_one("#home-model")
+        assert logo.region.y + logo.region.height <= inp.region.y
+        assert model.region.y >= inp.region.y + inp.region.height
+
+
+@pytest.mark.asyncio
 async def test_default_cli_task_does_not_skip_home():
     """Regression: `python -m console` with no task must show home, even
     though __main__ prefills the default explore task as initial_task."""

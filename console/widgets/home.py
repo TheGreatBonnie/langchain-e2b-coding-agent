@@ -29,17 +29,19 @@ class HomeScreen(Screen):
         self.examples = examples
 
     def compose(self) -> ComposeResult:
+        # OpenCode-style home: wordmark only above the input; the model line
+        # and everything else sit underneath it.
         with Vertical(id="home"):
             yield Static("coding-agent", classes="logo")
-            for c in self.checks:
-                marker = "✓" if c.ok else "✗"
-                yield Static(f"{marker} {c.label}  {c.detail}", classes="muted")
+            yield Input(placeholder="Describe a task…", id="home-input")
             yield Static(
                 f"model: {self.model_alias}   sandbox: not connected (created on first run)",
                 classes="muted", id="home-model",
             )
-            yield Input(placeholder="Describe a task…", id="home-input")
             yield Static("", id="home-catalog")
+            for c in self.checks:
+                marker = "✓" if c.ok else "✗"
+                yield Static(f"{marker} {c.label}  {c.detail}", classes="muted")
             for example in self.examples:
                 yield Static(f"• {example}", classes="muted")
             yield Static(
