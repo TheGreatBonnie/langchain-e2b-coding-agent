@@ -19,7 +19,7 @@ def parse(text: str, status: AgentStatus) -> Command:
         head = head.lower()
         if head in {"cancel", "quit", "connect", "demo", "help", "models"}:
             return Command(head)
-        if head in {"diff", "steer", "model"}:
+        if head in {"diff", "steer", "model", "project"}:
             return Command(head, rest.strip())
         return Command("help", raw)
     return Command("steer" if status == AgentStatus.RUNNING else "task", raw)

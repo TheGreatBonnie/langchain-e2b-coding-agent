@@ -1,5 +1,6 @@
 from __future__ import annotations
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Callable
 
 from textual import on, work
@@ -17,7 +18,7 @@ from console.events import (
     UserMessage,
 )
 from console.models import (
-    DEFAULT_ALIAS, ModelSelection, UnknownModelError, discover, region_of, resolve,
+    DEFAULT_ALIAS, ModelSelection, ProjectSelection, UnknownModelError, discover, region_of, resolve,
 )
 from console.preflight import Check, check_env, check_models, missing
 from console.runner import SessionRunner
@@ -28,6 +29,7 @@ from console.widgets.home import HomeScreen
 from console.widgets.input_pane import InputPane
 from console.widgets.model_select import ModelSelectScreen
 from console.widgets.plan import PlanPane
+from console.widgets.project_select import ProjectSelectScreen
 from console.widgets.status_bar import StatusBar
 from console.widgets.tool_log import ToolLogPane
 from console.widgets.welcome import FirstRunScreen
@@ -97,7 +99,9 @@ class OperatorConsole(App):
                  env: Mapping[str, str] | None = None,
                  model_selection: ModelSelection | None = None,
                  initial_task: str = "", start_home: bool = False,
-                 initial_task_explicit: bool | None = None):
+                 initial_task_explicit: bool | None = None,
+                 project_selection: ProjectSelection | None = None,
+                 project_names: list[str] | None = None):
         super().__init__()
         import os
         self.runner_factory = runner_factory
@@ -123,12 +127,20 @@ class OperatorConsole(App):
         self.controller = AgentController(runner_factory)
         self.sandbox_id: str | None = None
         self.connected = False
+        self._project_required = project_selection is not None
+        self.project_selection = project_selection or ProjectSelection()
+        if project_names is None:
+            _root = Path(__file__).resolve().parent.parent / "projects"
+            project_names = sorted(p.name for p in _root.iterdir() if p.is_dir()) if _root.exists() else []
+        self.project_names = list(project_names)
+        self._pending_task_after_project: str | None = None
         self.start_home = start_home
         self._via_home = False
         self._pending_home_task: str | None = None
         self._main_setup_done = False
         self._main_screen = ConsoleScreen()
-        self._home_screen = HomeScreen(self.preflight_checks, self.current_alias, EXAMPLES)
+        self._home_screen = HomeScreen(self.preflight_checks, self.current_alias, EXAMPLES,
+                                       project_name=self.project_selection.name)
 
     @property
     def current_alias(self) -> str:
@@ -263,6 +275,11 @@ class OperatorConsole(App):
                 self.notify(f"Missing: {labels} — {details}", severity="error")
                 return
             if cmd.kind == "task":
+                if (self._project_required and not self.project_selection.name
+                        and not self.demo):
+                    self._pending_task_after_project = cmd.arg
+                    self._change_project("")
+                    return
                 self._pump(lambda: self.controller.start(cmd.arg))
             else:
                 self._pump(lambda: self.controller.steer(cmd.arg))
@@ -274,6 +291,8 @@ class OperatorConsole(App):
             self._list_models()
         elif cmd.kind == "model":
             self._change_model(cmd.arg)
+        elif cmd.kind == "project":
+            self._change_project(cmd.arg)
         elif cmd.kind == "quit":
             self.exit()
         elif cmd.kind == "help":
@@ -333,6 +352,46 @@ class OperatorConsole(App):
             # Main screen not mounted yet (still on home): _refresh_status
             # queries StatusBar on it and would raise NoMatches.
             self.screen.set_model(alias)
+
+    def _change_project(self, arg: str) -> None:
+        if self.project_selection.locked:
+            self.notify("Project is locked for this session (sandbox already created); "
+                        "restart the console to change it", severity="error")
+            return
+        if not arg:
+            if not self.project_names:
+                self.notify("No projects found under projects/", severity="warning")
+                return
+            self.push_screen(ProjectSelectScreen(self.project_names, self.project_selection.name),
+                             self._on_project_picked)
+            return
+        if arg not in self.project_names:
+            self.notify(f"Unknown project '{arg}'. Choose one of: {', '.join(self.project_names)}",
+                        severity="error")
+            return
+        self._apply_project(arg)
+
+    def _apply_project(self, name: str) -> None:
+        if self.project_selection.locked:
+            self.notify("Project is locked for this session (sandbox already created); "
+                        "restart the console to change it", severity="error")
+            return
+        self.project_selection.set(name)
+        self.notify(f"project → {name}")
+        if isinstance(self.screen, HomeScreen):
+            self.screen.set_project(name)
+
+    def _on_project_picked(self, name: str | None) -> None:
+        if name:
+            self._apply_project(name)
+        pending = self._pending_task_after_project
+        self._pending_task_after_project = None
+        if pending and self.project_selection.name:
+            if isinstance(self.screen, HomeScreen):
+                self._enter_console(pending)
+            else:
+                self.query_one(InputPane).value = pending
+                self.action_submit_task()
 
     @work(exclusive=True)
     async def _do_cancel(self) -> None:

@@ -1,0 +1,118 @@
+# tests/test_project_selection.py
+"""Per-project upload selection: only the chosen subtree reaches the sandbox."""
+import pytest
+
+from console.app import OperatorConsole
+from console.events import AgentFinished, AgentStarted, AgentStatus
+from console.models import ProjectSelection
+from console.runner import ScriptedRunner
+from console.widgets.home import HomeScreen
+from console.widgets.project_select import ProjectSelectScreen
+
+ENV = {
+    "E2B_API_KEY": "e", "NEBIUS_API_KEY": "k",
+    "NEBIUS_MODEL": "m", "NEBIUS_BASE_URL": "https://x/v1",
+}
+NAMES = ["calc", "hn-pipeline", "pipeline", "weather-cli"]
+
+
+def _factory(task):
+    return ScriptedRunner([AgentStarted("s", task, "m"), AgentFinished("done")])
+
+
+@pytest.mark.asyncio
+async def test_home_project_picker_stays_on_home():
+    holder = ProjectSelection()
+    app = OperatorConsole(_factory, env=ENV, start_home=True,
+                          project_selection=holder, project_names=NAMES)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#home-input").value = "/project"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, ProjectSelectScreen)
+        # highlighted starts at first (calc); down x3 -> weather-cli
+        await pilot.press("down", "down", "down")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, HomeScreen)
+        assert holder.name == "weather-cli"
+
+
+@pytest.mark.asyncio
+async def test_task_on_home_without_project_opens_picker_then_runs():
+    holder = ProjectSelection()
+    app = OperatorConsole(_factory, env=ENV, start_home=True,
+                          project_selection=holder, project_names=NAMES)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#home-input").value = "fix the bug"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, ProjectSelectScreen)
+        await pilot.press("enter")  # pick highlighted (calc)
+        await pilot.pause()
+        await pilot.pause()
+        assert holder.name == "calc"
+        assert not isinstance(app.screen, HomeScreen)
+        assert app.controller.status == AgentStatus.FINISHED
+
+
+@pytest.mark.asyncio
+async def test_project_locked_after_sandbox_created():
+    holder = ProjectSelection(name="calc", locked=True)
+    app = OperatorConsole(_factory, env=ENV, start_home=True,
+                          project_selection=holder, project_names=NAMES)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#home-input").value = "/project weather-cli"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, HomeScreen)
+        assert holder.name == "calc"
+
+
+def test_creator_uploads_only_selected_project(monkeypatch):
+    """_default_sandbox_creator uploads config + only projects/<selected>/."""
+    import sys
+    import types
+
+    import console.__main__ as entry
+
+    uploaded = []
+
+    class FakeSandbox:
+        sandbox_id = "sb-fake"
+        class commands:
+            @staticmethod
+            def run(_cmd): return None
+        @staticmethod
+        def create(timeout=None): return FakeSandbox()
+
+    class FakeBackend:
+        def __init__(self, sandbox=None, workdir=None): pass
+        def upload_files(self, files): uploaded.extend(files)
+
+    fake_e2b = types.ModuleType("e2b")
+    fake_e2b.Sandbox = FakeSandbox
+    fake_pkg = types.ModuleType("langchain_e2b")
+    fake_pkg.E2BSandbox = FakeBackend
+    monkeypatch.setitem(sys.modules, "e2b", fake_e2b)
+    monkeypatch.setitem(sys.modules, "langchain_e2b", fake_pkg)
+
+    holder = ProjectSelection(name="calc")
+    entry._default_sandbox_creator(project_selection=holder)
+
+    project_uploads = [p for p, _ in uploaded if p.startswith("/home/user/projects/")]
+    assert project_uploads and all(p.startswith("/home/user/projects/calc/") for p in project_uploads)
+    assert holder.locked is True
+
+
+def test_main_rejects_unknown_project(monkeypatch):
+    import sys
+    import console.__main__ as entry
+
+    monkeypatch.setattr(sys, "argv", ["console", "--project", "nope", "--demo"])
+    with pytest.raises(SystemExit) as exc:
+        entry.main()
+    assert exc.value.code == 2

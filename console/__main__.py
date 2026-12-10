@@ -7,7 +7,7 @@ from pathlib import Path
 
 from console.app import OperatorConsole
 from console.events import AgentFinished, AgentStarted, ApprovalRequested, DiffProduced, Message, PlanUpdated
-from console.models import DEFAULT_ALIAS, ModelSelection, discover, resolve
+from console.models import DEFAULT_ALIAS, ModelSelection, ProjectSelection, discover, resolve
 
 REMOTE_CONFIG = "/home/user"
 REMOTE_HOME = "/home/user/projects"
@@ -39,7 +39,7 @@ def _headless_tools_and_subagents(base, _importer=None, importer=None, import_mo
         return [], []
 
 
-def _default_sandbox_creator():
+def _default_sandbox_creator(project_selection=None):
     from e2b import Sandbox as E2BSandbox
     from langchain_e2b import E2BSandbox as E2BBackend
     from console.sandbox import upload_config, upload_project
@@ -48,7 +48,15 @@ def _default_sandbox_creator():
     backend = E2BBackend(sandbox=sandbox, workdir=REMOTE_HOME)
     base = Path(__file__).resolve().parent.parent
     upload_config(backend, sandbox, base)
-    upload_project(backend, sandbox, base / "projects")
+    if project_selection is not None:
+        project_selection.locked = True
+        if project_selection.name:
+            upload_project(backend, sandbox, base / "projects" / project_selection.name,
+                           remote=f"{REMOTE_HOME}/{project_selection.name}")
+        else:
+            sandbox.commands.run(f"mkdir -p {REMOTE_HOME}")
+    else:
+        upload_project(backend, sandbox, base / "projects")
     return sandbox, backend
 
 
@@ -100,15 +108,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="console")
     parser.add_argument("task", nargs="*", default=None)
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--project", default=None,
+                        help="only upload this projects/<name> subtree to the sandbox")
     args = parser.parse_args()
     supplied_task = " ".join(args.task) if args.task else ""
     task = supplied_task or "Explore the current codebase and suggest improvements"
+
+    base = Path(__file__).resolve().parent.parent
+    projects_root = base / "projects"
+    project_names = sorted(p.name for p in projects_root.iterdir() if p.is_dir()) if projects_root.exists() else []
+    if args.project and args.project not in project_names:
+        parser.error(f"unknown project '{args.project}' (available: {', '.join(project_names) or 'none'})")
+    project_selection = ProjectSelection(name=args.project)
 
     specs = discover(os.environ)
     default = DEFAULT_ALIAS if DEFAULT_ALIAS in specs else next(iter(specs), DEFAULT_ALIAS)
     selection = ModelSelection(default)
 
-    lease = _SandboxLease()
+    lease = _SandboxLease(creator=lambda: _default_sandbox_creator(project_selection=project_selection))
     if args.demo:
         factory = _demo_factory
     else:
@@ -117,7 +134,6 @@ def main() -> None:
 
     first_run = False
     if not args.demo:
-        from pathlib import Path
         sentinel = Path.home() / ".config" / "coding-agent" / "first-run-seen"
         first_run = not sentinel.exists()
         if first_run:
@@ -130,7 +146,9 @@ def main() -> None:
         OperatorConsole(factory, demo=args.demo, first_run=first_run,
                         model_selection=selection, initial_task=task,
                         start_home=not args.demo,
-                        initial_task_explicit=bool(supplied_task)).run()
+                        initial_task_explicit=bool(supplied_task),
+                        project_selection=project_selection,
+                        project_names=project_names).run()
     finally:
         lease.close()
 

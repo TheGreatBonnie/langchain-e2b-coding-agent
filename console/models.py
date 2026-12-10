@@ -37,6 +37,17 @@ class ModelSelection:
         self.alias = alias
 
 
+@dataclass
+class ProjectSelection:
+    """Mutable holder for the per-project upload selection (shared __main__/app)."""
+
+    name: str | None = None
+    locked: bool = False
+
+    def set(self, name: str) -> None:
+        self.name = name
+
+
 class UnknownModelError(ValueError):
     pass
 

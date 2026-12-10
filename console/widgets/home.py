@@ -62,11 +62,13 @@ class HomeScreen(Screen):
     AUTO_FOCUS = "#home-input"
     BINDINGS = [("escape", "cancel", "Skip to console")]
 
-    def __init__(self, checks: list[Check], model_alias: str, examples: list[str]):
+    def __init__(self, checks: list[Check], model_alias: str, examples: list[str],
+                 project_name: str | None = None):
         super().__init__()
         self.checks = checks
         self.model_alias = model_alias
         self.examples = examples
+        self.project_name = project_name
 
     def compose(self) -> ComposeResult:
         # OpenCode-style home: wordmark only above the input; the model line
@@ -76,7 +78,7 @@ class HomeScreen(Screen):
             with Vertical(id="home-prompt"):
                 yield Input(placeholder="Describe a task…", id="home-input")
                 yield Static(
-                    f"model: {self.model_alias}",
+                    self._model_line_text(),
                     classes="muted", id="home-model",
                 )
             yield Static("", id="home-catalog")
@@ -106,9 +108,19 @@ class HomeScreen(Screen):
             return
         logo.update(self._logo_renderable(event.size.width))
 
+    def _model_line_text(self) -> str:
+        return f"model: {self.model_alias} · project: {self.project_name or '(none)'}"
+
+    def _refresh_model_line(self) -> None:
+        self.query_one("#home-model", Static).update(self._model_line_text())
+
     def set_model(self, alias: str) -> None:
         self.model_alias = alias
-        self.query_one("#home-model", Static).update(f"model: {alias}")
+        self._refresh_model_line()
+
+    def set_project(self, name: str) -> None:
+        self.project_name = name
+        self._refresh_model_line()
 
     def _show_catalog(self) -> None:
         app = self.app
@@ -133,6 +145,14 @@ class HomeScreen(Screen):
             return
         if cmd.kind == "models":
             self._show_catalog()
+            return
+        if cmd.kind == "project":
+            self.app._change_project(cmd.arg)
+            return
+        if (cmd.kind == "task" and getattr(self.app, "_project_required", False)
+                and not self.app.project_selection.name):
+            self.app._pending_task_after_project = text
+            self.app._change_project("")
             return
         self.app._enter_console(text)
 
