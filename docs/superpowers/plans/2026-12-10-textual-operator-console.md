@@ -21,6 +21,8 @@
 - Diff failures are non-fatal: log an event, never raise out of the run.
 - Every state rendered must include a text label; color is never the only signal.
 - Python dependency additions go through `uv` (e.g. `uv add pytest-asyncio`), updating `pyproject.toml` + `uv.lock`.
+- Model selection is alias-based and region-bound: each alias maps to one model id and one base URL. `console/models.py` must stay dependency-free so the UI layer may import it; the only LangChain construction point is `runner.build_chat_model`.
+- Changing models mid-run applies to the **next** run. A live graph cannot be hot-swapped; optionally offer cancel + restart, but the default is "next run".
 
 ---
 
@@ -35,6 +37,7 @@ console/
   runner.py          # SessionRunner protocol, RealRunner, ScriptedRunner
   controller.py      # AgentController state machine (no textual)
   commands.py        # slash-command parser (no textual)
+  models.py          # Nebius model catalog + ModelSelection holder (no deps)
   app.py             # OperatorConsole(App), layout, bindings, message routing
   preflight.py       # env/sandbox preflight checks
   widgets/
@@ -47,6 +50,7 @@ console/
     input_pane.py
     approval.py
     welcome.py
+    model_select.py  # /model picker modal
   console.tcss
   theme.tcss
 tests/
@@ -57,6 +61,8 @@ tests/
   test_controller.py
   test_commands.py
   test_preflight.py
+  test_models.py
+  test_model_select.py
   test_app_smoke.py
   test_welcome.py
 ```
@@ -1913,6 +1919,609 @@ git commit -m "feat(console): theming, help, docs, full test suite green"
 
 ---
 
+### Task 13: Nebius model catalog and chat-model builder
+
+**Files:**
+- Create: `console/models.py`
+- Modify: `console/runner.py` (add `build_chat_model`)
+- Modify: `console/preflight.py` (add `check_models`)
+- Test: `tests/test_models.py` (new), `tests/test_preflight.py` (append)
+
+**Interfaces:**
+- Produces:
+  - `DEFAULT_ALIAS = "deepseek-pro"`, `DEFAULT_API_KEY_ENV = "NEBIUS_API_KEY"`.
+  - `@dataclass(frozen=True) ModelSpec: alias: str; model: str; base_url: str; api_key_env: str = DEFAULT_API_KEY_ENV`.
+  - `@dataclass ModelSelection: alias: str` with `set(alias) -> None` (shared mutable holder; the runner factory closure reads it on each run).
+  - `discover(env: Mapping[str,str]) -> dict[str,ModelSpec]` — default alias from `NEBIUS_MODEL`/`NEBIUS_BASE_URL`, plus the mapped aliases below; base URLs have trailing slashes stripped.
+  - `resolve(alias: str, env) -> ModelSpec` raising `UnknownModelError(ValueError)` whose message lists valid aliases.
+  - `region_of(base_url: str) -> str` — extracts `uk-south1` / `us-north1` / `eu-south1`, else `"custom"`.
+  - `runner.build_chat_model(spec: ModelSpec, env) -> BaseChatModel` — lazily imports `langchain_openai.ChatOpenAI`.
+  - `preflight.check_models(env) -> list[Check]` — verifies the API key and that at least one model pair exists.
+
+Alias → env prefix map (all OpenAI-compatible `/v1` endpoints; one shared key):
+
+| Alias | Env prefix | Model ID | Region |
+|---|---|---|---|
+| `deepseek-pro` (default) | `NEBIUS_` | `deepseek-ai/DeepSeek-V4-Pro-0813` | `uk-south1` |
+| `deepseek-flash` | `NEBIUS_DEEPSEEK_FLASH` | `deepseek-ai/DeepSeek-V4.1-Flash-1017` | `us-north1` |
+| `deepseek-flash-fast` | `NEBIUS_DEEPSEEK_FLASH_FAST` | `deepseek-ai/DeepSeek-V4.1-Flash-1017-fast` | `eu-south1` |
+| `glm-flash` | `NEBIUS_GLM_5_3_FLASH` | `zai-org/GLM-5.3-Flash` | `us-north1` |
+| `minimax-flash` | `NEBIUS_MINIMAX_M3_1_FLASH` | `MiniMaxAI/MiniMax-M3.1-Flash` | `us-north1` |
+
+- [ ] **Step 1: Write the failing test**
+
+```python
+# tests/test_models.py
+import pytest
+from console.models import (
+    DEFAULT_ALIAS, ModelSelection, ModelSpec, UnknownModelError, discover, region_of, resolve,
+)
+
+ENV = {
+    "NEBIUS_API_KEY": "k",
+    "NEBIUS_MODEL": "deepseek-ai/DeepSeek-V4-Pro-0813",
+    "NEBIUS_BASE_URL": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+    "NEBIUS_DEEPSEEK_FLASH_MODEL": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "NEBIUS_DEEPSEEK_FLASH_BASE_URL": "https://api.tokenfactory.us-north1.nebius.com/v1/",
+}
+
+
+def test_discover_includes_default_and_aliases_and_strips_slash():
+    specs = discover(ENV)
+    assert set(specs) == {"deepseek-pro", "deepseek-flash"}
+    assert specs[DEFAULT_ALIAS].model == "deepseek-ai/DeepSeek-V4-Pro-0813"
+    assert specs["deepseek-flash"].base_url == "https://api.tokenfactory.us-north1.nebius.com/v1"
+    assert specs["deepseek-flash"].api_key_env == "NEBIUS_API_KEY"
+
+
+def test_discover_skips_incomplete_pairs():
+    assert discover({"NEBIUS_MODEL": "m"}) == {}
+
+
+def test_resolve_unknown_lists_valid_aliases():
+    with pytest.raises(UnknownModelError) as exc:
+        resolve("nope", ENV)
+    assert "deepseek-pro" in str(exc.value) and "deepseek-flash" in str(exc.value)
+
+
+def test_region_of_parses_tokenfactory_host():
+    assert region_of("https://api.tokenfactory.eu-south1.nebius.com/v1") == "eu-south1"
+    assert region_of("https://example.com/v1") == "custom"
+
+
+def test_selection_holder_is_mutable():
+    sel = ModelSelection("deepseek-pro")
+    sel.set("glm-flash")
+    assert sel.alias == "glm-flash"
+
+
+def test_build_chat_model_uses_spec_without_network():
+    from console.runner import build_chat_model
+    spec = ModelSpec(alias="deepseek-pro", model="m-1", base_url="https://api.tokenfactory.uk-south1.nebius.com/v1")
+    model = build_chat_model(spec, {"NEBIUS_API_KEY": "k"})
+    assert model.model_name == "m-1"
+
+
+def test_build_chat_model_rejects_missing_key():
+    from console.runner import build_chat_model
+    spec = ModelSpec(alias="x", model="m", base_url="https://h/v1")
+    with pytest.raises(ValueError, match="NEBIUS_API_KEY"):
+        build_chat_model(spec, {})
+```
+
+```python
+# tests/test_preflight.py (append)
+from console.preflight import check_models
+
+
+def test_check_models_reports_catalog_and_key():
+    checks = check_models({"NEBIUS_API_KEY": "k", "NEBIUS_MODEL": "m", "NEBIUS_BASE_URL": "https://x/v1"})
+    assert all(c.ok for c in checks)
+    assert next(c for c in checks if c.label == "model catalog").detail.startswith("1 model")
+
+
+def test_check_models_flags_empty_catalog_and_missing_key():
+    checks = check_models({})
+    assert set(missing(checks)) == {"NEBIUS_API_KEY", "model catalog"}
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `uv run pytest tests/test_models.py tests/test_preflight.py -v`
+Expected: FAIL with `ModuleNotFoundError: No module named 'console.models'`
+
+- [ ] **Step 3: Implement models.py, build_chat_model, check_models**
+
+```python
+# console/models.py
+"""Nebius model catalog: alias -> (model id, region-bound base URL).
+
+Dependency-free by design so the TUI layer can import it without pulling in
+langchain. The only LangChain construction point is runner.build_chat_model.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+DEFAULT_ALIAS = "deepseek-pro"
+DEFAULT_API_KEY_ENV = "NEBIUS_API_KEY"
+
+_ALIAS_ENV_PREFIX = {
+    "deepseek-flash": "NEBIUS_DEEPSEEK_FLASH",
+    "deepseek-flash-fast": "NEBIUS_DEEPSEEK_FLASH_FAST",
+    "glm-flash": "NEBIUS_GLM_5_3_FLASH",
+    "minimax-flash": "NEBIUS_MINIMAX_M3_1_FLASH",
+}
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    alias: str
+    model: str
+    base_url: str
+    api_key_env: str = DEFAULT_API_KEY_ENV
+
+
+@dataclass
+class ModelSelection:
+    """Mutable holder shared by the TUI and the runner factory closure."""
+
+    alias: str
+
+    def set(self, alias: str) -> None:
+        self.alias = alias
+
+
+class UnknownModelError(ValueError):
+    pass
+
+
+def region_of(base_url: str) -> str:
+    host = base_url.split("//", 1)[-1].split("/", 1)[0]
+    parts = host.split(".")
+    if "nebius" not in parts:
+        return "custom"
+    ignored = {"api", "tokenfactory", "nebius", "com", "v1", "www"}
+    for part in parts:
+        if part and part not in ignored:
+            return part
+    return "custom"
+
+
+def discover(env: Mapping[str, str]) -> dict[str, ModelSpec]:
+    specs: dict[str, ModelSpec] = {}
+    model, base = env.get("NEBIUS_MODEL"), env.get("NEBIUS_BASE_URL")
+    if model and base:
+        specs[DEFAULT_ALIAS] = ModelSpec(DEFAULT_ALIAS, model, base.rstrip("/"))
+    for alias, prefix in _ALIAS_ENV_PREFIX.items():
+        model, base = env.get(f"{prefix}_MODEL"), env.get(f"{prefix}_BASE_URL")
+        if model and base:
+            specs[alias] = ModelSpec(alias, model, base.rstrip("/"))
+    return specs
+
+
+def resolve(alias: str, env: Mapping[str, str]) -> ModelSpec:
+    specs = discover(env)
+    if alias not in specs:
+        valid = ", ".join(sorted(specs)) or "(none configured — set NEBIUS_* in .env)"
+        raise UnknownModelError(f"Unknown model '{alias}'. Choose one of: {valid}")
+    return specs[alias]
+```
+
+```python
+# console/runner.py (add to the existing console imports at the top, then add the helper)
+from console.models import ModelSpec
+
+
+def build_chat_model(spec: ModelSpec, env):
+    """Construct the OpenAI-compatible chat client for a Nebius model alias."""
+    from langchain_openai import ChatOpenAI
+
+    key = env.get(spec.api_key_env)
+    if not key:
+        raise ValueError(f"{spec.api_key_env} is not set; cannot use model '{spec.alias}'")
+    return ChatOpenAI(model=spec.model, base_url=spec.base_url, api_key=key, temperature=0)
+```
+
+```python
+# console/preflight.py (append; add imports at top: from console.models import discover)
+def check_models(env: Mapping[str, str]) -> list[Check]:
+    """Validate Nebius credentials and that at least one model pair is configured."""
+    checks: list[Check] = []
+    key_ok = bool(env.get("NEBIUS_API_KEY"))
+    checks.append(Check("NEBIUS_API_KEY", key_ok,
+                        "present" if key_ok else "missing — set NEBIUS_API_KEY in .env"))
+    specs = discover(env)
+    detail = (f"{len(specs)} model(s): {', '.join(sorted(specs))}"
+              if specs else "no NEBIUS_*_MODEL/_BASE_URL pairs found")
+    checks.append(Check("model catalog", bool(specs), detail))
+    return checks
+```
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `uv run pytest tests/test_models.py tests/test_preflight.py -v`
+Expected: PASS (all)
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add console/models.py console/runner.py console/preflight.py tests/test_models.py tests/test_preflight.py
+git commit -m "feat(console): Nebius model catalog, chat-model builder, model preflight"
+```
+
+---
+
+### Task 14: `/model` and `/models` slash commands with a picker
+
+**Files:**
+- Create: `console/widgets/model_select.py`
+- Modify: `console/commands.py`, `console/app.py`, `console/widgets/chat_pane.py`, `console/__main__.py`, `console/console.tcss`, `README.md`
+- Test: `tests/test_model_select.py` (new), `tests/test_commands.py`, `tests/test_app_smoke.py` (append)
+
+**Interfaces:**
+- Consumes: `console.models.discover/resolve/region_of/ModelSelection`, `preflight.check_models`.
+- Produces:
+  - `commands.parse` gains kinds `"model"` (optional arg) and `"models"`.
+  - `ModelSelectScreen(ModalScreen[str])` with `__init__(specs: dict[str,ModelSpec], current: str)`; renders one `Option` per alias (marker `●`/`○`, alias, model id, region), dismisses with the alias on Enter, `None` on Esc.
+  - `ChatPane.write_catalog(lines: list[str])`.
+  - `OperatorConsole.current_alias` property, `_list_models()`, `_change_model(alias)`, `_apply_model(alias)`, `_on_model_picked(alias | None)`.
+  - `console/__main__.py` builds a `ModelSelection` once and a one-arg factory closure that reads `selection.alias` per run, so a `/model` change takes effect on the next start/steer.
+
+Behavior:
+- `/models` → catalog into the Chat pane (non-interactive).
+- `/model` → modal picker; `/model <alias>` → direct switch (validated).
+- Unknown alias → error toast listing valid aliases.
+- Mid-run (`RUNNING`/`AWAITING_APPROVAL`) → applies to the next run; toast says `(next run)`.
+- `StatusBar` always shows the current alias.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_commands.py (append)
+from console.commands import Command
+
+
+def test_model_commands_parse():
+    assert parse("/model", AgentStatus.IDLE) == Command("model", "")
+    assert parse("/model deepseek-flash", AgentStatus.IDLE) == Command("model", "deepseek-flash")
+    assert parse("/models", AgentStatus.RUNNING) == Command("models", "")
+```
+
+```python
+# tests/test_model_select.py
+import pytest
+from textual.app import App
+from console.models import discover
+from console.widgets.model_select import ModelSelectScreen
+
+ENV = {
+    "NEBIUS_API_KEY": "k",
+    "NEBIUS_MODEL": "deepseek-ai/DeepSeek-V4-Pro-0813",
+    "NEBIUS_BASE_URL": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+    "NEBIUS_DEEPSEEK_FLASH_MODEL": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "NEBIUS_DEEPSEEK_FLASH_BASE_URL": "https://api.tokenfactory.us-north1.nebius.com/v1/",
+}
+
+
+@pytest.mark.asyncio
+async def test_picker_dismisses_with_highlighted_alias():
+    specs = discover(ENV)
+
+    class A(App):
+        def on_mount(self):
+            self.push_screen(ModelSelectScreen(specs, "deepseek-pro"), self._got)
+
+        def _got(self, alias):
+            self.picked = alias
+
+    app = A()
+    async with app.run_test() as pilot:
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.picked in specs
+```
+
+```python
+# tests/test_app_smoke.py (append)
+from console.models import ModelSelection
+
+ENV_NEBIUS = {
+    "NEBIUS_API_KEY": "k",
+    "NEBIUS_MODEL": "deepseek-ai/DeepSeek-V4-Pro-0813",
+    "NEBIUS_BASE_URL": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+    "NEBIUS_DEEPSEEK_FLASH_MODEL": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "NEBIUS_DEEPSEEK_FLASH_BASE_URL": "https://api.tokenfactory.us-north1.nebius.com/v1/",
+}
+
+
+@pytest.mark.asyncio
+async def test_model_command_switches_alias():
+    from console.runner import ScriptedRunner
+    sel = ModelSelection("deepseek-pro")
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS, model_selection=sel)
+    async with app.run_test() as pilot:
+        app.query_one("#input").value = "/model deepseek-flash"
+        await pilot.press("ctrl+enter")
+        await pilot.pause()
+        assert sel.alias == "deepseek-flash"
+        assert app.current_alias == "deepseek-flash"
+
+
+@pytest.mark.asyncio
+async def test_unknown_model_is_rejected():
+    from console.runner import ScriptedRunner
+    sel = ModelSelection("deepseek-pro")
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS, model_selection=sel)
+    async with app.run_test() as pilot:
+        app.query_one("#input").value = "/model nope"
+        await pilot.press("ctrl+enter")
+        await pilot.pause()
+        assert sel.alias == "deepseek-pro"
+
+
+@pytest.mark.asyncio
+async def test_models_command_lists_without_error():
+    from console.runner import ScriptedRunner
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS)
+    async with app.run_test() as pilot:
+        app.query_one("#input").value = "/models"
+        await pilot.press("ctrl+enter")
+        await pilot.pause()
+        assert app.current_alias == "deepseek-pro"
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `uv run pytest tests/test_model_select.py tests/test_commands.py tests/test_app_smoke.py -v`
+Expected: FAIL with `ModuleNotFoundError: No module named 'console.widgets.model_select'` and `Command("model", ...)` mismatches.
+
+- [ ] **Step 3: Implement commands, picker, chat catalog, and app wiring**
+
+```python
+# console/commands.py (replace parse)
+def parse(text: str, status: AgentStatus) -> Command:
+    raw = text.strip()
+    if not raw:
+        return Command("noop")
+    if raw.startswith("/"):
+        head, _, rest = raw[1:].partition(" ")
+        head = head.lower()
+        if head in {"cancel", "quit", "connect", "demo", "help", "models"}:
+            return Command(head)
+        if head in {"diff", "steer", "model"}:
+            return Command(head, rest.strip())
+        return Command("help", raw)
+    return Command("steer" if status == AgentStatus.RUNNING else "task", raw)
+```
+
+```python
+# console/widgets/model_select.py
+"""Modal model picker for the /model command."""
+from __future__ import annotations
+
+from textual.app import ComposeResult
+from textual.containers import Vertical
+from textual.screen import ModalScreen
+from textual.widgets import OptionList, Static
+from textual.widgets.option_list import Option
+
+from console.models import ModelSpec, region_of
+
+
+class ModelSelectScreen(ModalScreen[str]):
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def __init__(self, specs: dict[str, ModelSpec], current: str):
+        super().__init__()
+        self.specs = specs
+        self.current = current
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="model-select"):
+            yield Static("Select a model (Enter to apply, Esc to cancel)", classes="title")
+            options = []
+            for alias in sorted(self.specs):
+                spec = self.specs[alias]
+                marker = "●" if alias == self.current else "○"
+                options.append(Option(
+                    f"{marker} {alias:<20} {spec.model}  [{region_of(spec.base_url)}]", id=alias))
+            yield OptionList(*options, id="model-options")
+
+    def on_mount(self) -> None:
+        options = self.query_one(OptionList)
+        options.highlighted = 0
+        options.focus()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(event.option.id)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+```
+
+```python
+# console/widgets/chat_pane.py (append; add `from rich.text import Text`)
+    def write_catalog(self, lines: list[str]) -> None:
+        self.write(Text("Available models", style="bold cyan"))
+        for line in lines:
+            self.write(Text(line))
+        self.write("")
+```
+
+```python
+# console/app.py (Task 14 edits)
+from console.models import (
+    DEFAULT_ALIAS, ModelSelection, UnknownModelError, discover, region_of, resolve,
+)
+from console.widgets.model_select import ModelSelectScreen
+
+    def __init__(self, runner_factory, *, demo: bool = False,
+                 env: Mapping[str, str] | None = None,
+                 model_selection: ModelSelection | None = None):
+        super().__init__()
+        import os
+        self.runner_factory = runner_factory
+        self.demo = demo
+        self.env = dict(os.environ) if env is None else dict(env)
+        self.models = discover(self.env)
+        default = (DEFAULT_ALIAS if DEFAULT_ALIAS in self.models
+                   else next(iter(self.models), DEFAULT_ALIAS))
+        self.selection = model_selection or ModelSelection(default)
+        self.controller = AgentController(runner_factory)
+        self.sandbox_id: str | None = None
+        self.connected = False
+
+    @property
+    def current_alias(self) -> str:
+        return self.selection.alias
+
+    def _refresh_status(self) -> None:
+        done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
+        self.query_one(StatusBar).update_status(
+            self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos))
+
+    def _list_models(self) -> None:
+        if not self.models:
+            self.notify("No Nebius models configured — set NEBIUS_* in .env", severity="warning")
+            return
+        lines = [
+            f"{'●' if alias == self.current_alias else '○'} {alias:<20} "
+            f"{spec.model}  [{region_of(spec.base_url)}]"
+            for alias, spec in sorted(self.models.items())
+        ]
+        self.query_one(ChatPane).write_catalog(lines)
+
+    def _change_model(self, alias: str) -> None:
+        if not alias:
+            if not self.models:
+                self.notify("No Nebius models configured — set NEBIUS_* in .env", severity="warning")
+                return
+            self.push_screen(ModelSelectScreen(self.models, self.current_alias), self._on_model_picked)
+            return
+        try:
+            spec = resolve(alias, self.env)
+        except UnknownModelError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        self._apply_model(spec.alias)
+
+    def _on_model_picked(self, alias: str | None) -> None:
+        if alias:
+            self._apply_model(alias)
+
+    def _apply_model(self, alias: str) -> None:
+        self.selection.set(alias)
+        live = self.controller.status in (AgentStatus.RUNNING, AgentStatus.AWAITING_APPROVAL)
+        self.notify(f"model → {alias}{' (next run)' if live else ''}")
+        self._refresh_status()
+```
+
+Then update the two status-bar call sites to use the alias:
+
+```python
+# console/app.py (on_mount)
+        self.query_one(StatusBar).update_status(AgentStatus.IDLE, self.current_alias, None, 0, 0)
+
+# console/app.py (_apply)
+        self.query_one(StatusBar).update_status(
+            self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos))
+```
+
+And dispatch the new commands:
+
+```python
+# console/app.py (action_submit_task — add branches)
+        elif cmd.kind == "models":
+            self._list_models()
+        elif cmd.kind == "model":
+            self._change_model(cmd.arg)
+```
+
+```css
+/* console/console.tcss (append) */
+#model-select { padding: 1 2; background: $surface; border: thick $accent; width: 80; height: auto; }
+#model-select .title { text-style: bold; }
+#model-options { height: auto; max-height: 12; }
+```
+
+```python
+# console/__main__.py (Task 14: alias-aware factory + real runner)
+import os
+
+from console.models import DEFAULT_ALIAS, ModelSelection, discover, resolve
+from console.runner import build_chat_model
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="console")
+    parser.add_argument("task", nargs="*",
+                        default=["Explore the current codebase and suggest improvements"])
+    parser.add_argument("--demo", action="store_true")
+    args = parser.parse_args()
+    task = " ".join(args.task)
+
+    specs = discover(os.environ)
+    default = DEFAULT_ALIAS if DEFAULT_ALIAS in specs else next(iter(specs), DEFAULT_ALIAS)
+    selection = ModelSelection(default)
+
+    if args.demo:
+        factory = _demo_factory
+    else:
+        def factory(task: str):
+            return _real_runner(task, selection.alias)
+
+    OperatorConsole(factory, demo=args.demo, model_selection=selection).run()
+
+
+def _real_runner(task: str, alias: str):  # pragma: no cover - requires E2B credentials
+    from pathlib import Path
+    from dotenv import load_dotenv
+    from e2b import Sandbox as E2BSandbox
+    from langchain_e2b import E2BSandbox as E2BBackend
+    from console.runner import RealRunner
+    from console.sandbox import upload_config, upload_project
+    import coding_agent as ca
+
+    load_dotenv()
+    env = dict(os.environ)
+    model = build_chat_model(resolve(alias, env), env)
+    sandbox = E2BSandbox.create(timeout=3600)
+    backend = E2BBackend(sandbox=sandbox, workdir=ca.REMOTE_HOME)
+    base = Path(ca.__file__).parent
+    upload_config(backend, sandbox, base)
+    upload_project(backend, sandbox, base / "projects")
+    runner = RealRunner(model, sandbox, backend,
+                        memory=[f"{ca.REMOTE_CONFIG}/AGENTS.md"],
+                        skills=[f"{ca.REMOTE_CONFIG}/skills/"],
+                        tools=[ca.web_search],
+                        subagents=ca.load_subagents(base / "subagents.yaml"))
+    runner._task = task
+    return runner
+```
+
+```markdown
+<!-- README.md: append to the Operator Console section -->
+Switch models in-session: `/models` lists the Nebius models, `/model <alias>`
+selects one (applies to the next run). Aliases: `deepseek-pro`,
+`deepseek-flash`, `deepseek-flash-fast`, `glm-flash`, `minimax-flash`.
+```
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `uv run pytest tests/test_model_select.py tests/test_commands.py tests/test_app_smoke.py -v`
+Expected: PASS (all)
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add console/commands.py console/app.py console/widgets/model_select.py console/widgets/chat_pane.py console/__main__.py console/console.tcss README.md tests/test_model_select.py tests/test_commands.py tests/test_app_smoke.py
+git commit -m "feat(console): /model and /models slash commands with Nebius picker"
+```
+
+---
+
 ## Self-Review
 
 **Spec coverage**
@@ -1923,12 +2532,13 @@ git commit -m "feat(console): theming, help, docs, full test suite green"
 - Welcome card + preflight + explicit connect + first-run modal → Tasks 6, 10.
 - Demo/replay zero-cost → Tasks 3, 10.
 - Panes (Chat/Tool/Plan/Diff/Status) → Task 7.
-- Host trust boundary unchanged → Task 11 reuses `coding_agent.llm`/`web_search`; UI never imports E2B.
-- Testing pyramid → Tasks 1–12, three seams + `App.run_test()`.
-- Error handling (diff non-fatal, busy refusal, missing keys) → Tasks 2, 5, 6.
+- Host trust boundary unchanged → Tasks 11/14 build the model and keep `web_search` on the host; the UI never imports E2B.
+- Nebius model selection → Tasks 13, 14 (`discover`/`resolve`/`build_chat_model`, `/models`, `/model`, picker, alias in status bar).
+- Testing pyramid → Tasks 1–14, three seams + `App.run_test()`.
+- Error handling (diff non-fatal, busy refusal, missing keys) → Tasks 2, 5, 6, 13, 14.
 
-**Placeholder scan:** No TBD/TODO. Task 11's `_real_factory` is marked `pragma: no cover` but fully specified. Task 4/5 include an explicit note about aligning the `SessionRunner.resume` return type — implementers must update both.
+**Placeholder scan:** No TBD/TODO. Task 11's `_real_factory` is marked `pragma: no cover` but fully specified. Tasks 12/14 include README additions. Task 4/5 include an explicit note about aligning the `SessionRunner.resume` return type — implementers must update both.
 
-**Type consistency:** `SessionRunner.resume` yields `AgentEvent`s (defined consistently in Task 3 and consumed in Task 5). `AgentController._apply` is used by `app.py` (Task 9) and tested (Task 5) — same name both places. `DiffTrackingBackend.aedit` signature matches the verified E2B backend. Decision payloads match verified LangChain shape (`{"decisions":[{"type":"approve"}]}`).
+**Type consistency:** `SessionRunner.resume` yields `AgentEvent`s (defined consistently in Task 3 and consumed in Task 5). `AgentController._apply` is used by `app.py` (Task 9) and tested (Task 5) — same name both places. `DiffTrackingBackend.aedit` signature matches the verified E2B backend. Decision payloads match verified LangChain shape (`{"decisions":[{"type":"approve"}]}`). `ModelSelection` is the same holder in `models.py` (Task 13), `OperatorConsole.__init__` (Task 14), and `__main__`'s factory closure, so `/model` affects the next run without changing the one-arg `runner_factory` signature. `console/models.py` stays LangChain-free so the UI import constraint holds; `build_chat_model` lives in the agent layer.
 
 **Known follow-ups (not in this plan):** session persistence, multi-session manager, cost/telemetry, rollback/undo (Spec 2).
