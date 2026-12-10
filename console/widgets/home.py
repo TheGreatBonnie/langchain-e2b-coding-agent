@@ -8,7 +8,7 @@ from __future__ import annotations
 from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.screen import Screen
-from textual.widgets import Input, Static
+from textual.widgets import Static, TextArea
 
 from rich.text import Text
 
@@ -60,7 +60,8 @@ class HomeScreen(Screen):
     """Centered startup screen: logo, environment checks, task input."""
 
     AUTO_FOCUS = "#home-input"
-    BINDINGS = [("escape", "cancel", "Skip to console")]
+    BINDINGS = [("escape", "cancel", "Skip to console"),
+                ("ctrl+enter", "submit_home", "Run")]
 
     def __init__(self, checks: list[Check], model_alias: str, examples: list[str],
                  project_name: str | None = None):
@@ -76,7 +77,8 @@ class HomeScreen(Screen):
         with Vertical(id="home"):
             yield Static(self._logo_renderable(), classes="logo", id="home-logo")
             with Vertical(id="home-prompt"):
-                yield Input(placeholder="Describe a task…", id="home-input")
+                yield TextArea("", id="home-input", placeholder="Describe a task…",
+                             show_line_numbers=False, soft_wrap=True)
                 yield Static(
                     self._model_line_text(),
                     classes="muted", id="home-model",
@@ -135,8 +137,10 @@ class HomeScreen(Screen):
             text = "\n".join(lines)
         self.query_one("#home-catalog", Static).update(text)
 
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        text = event.value.strip()
+    def _submit_text(self, text: str) -> None:
+        text = text.strip()
+        if not text:
+            return
         cmd = commands.parse(text, AgentStatus.IDLE)
         if cmd.kind == "model":
             # Stay on home: picker pushes over home and pops back on dismiss;
@@ -150,6 +154,9 @@ class HomeScreen(Screen):
             self.app._change_project(cmd.arg)
             return
         self.app._enter_console(text)
+
+    def action_submit_home(self) -> None:
+        self._submit_text(self.query_one("#home-input", TextArea).text)
 
     def action_cancel(self) -> None:
         self.app._enter_console("")

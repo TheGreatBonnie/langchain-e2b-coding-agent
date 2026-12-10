@@ -27,8 +27,8 @@ async def test_home_project_picker_stays_on_home():
                           project_selection=holder, project_names=NAMES)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        app.screen.query_one("#home-input").value = "/project"
-        await pilot.press("enter")
+        app.screen.query_one("#home-input").text = "/project"
+        await pilot.press("ctrl+enter")
         await pilot.pause()
         assert isinstance(app.screen, ProjectSelectScreen)
         # highlighted starts at first (calc); down x3 -> weather-cli
@@ -47,8 +47,8 @@ async def test_task_on_home_without_project_runs_against_empty_sandbox():
                           project_selection=holder, project_names=NAMES)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        app.screen.query_one("#home-input").value = "fix the bug"
-        await pilot.press("enter")
+        app.screen.query_one("#home-input").text = "fix the bug"
+        await pilot.press("ctrl+enter")
         await pilot.pause()
         await pilot.pause()
         assert holder.name is None
@@ -63,8 +63,8 @@ async def test_project_locked_after_sandbox_created():
                           project_selection=holder, project_names=NAMES)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        app.screen.query_one("#home-input").value = "/project weather-cli"
-        await pilot.press("enter")
+        app.screen.query_one("#home-input").text = "/project weather-cli"
+        await pilot.press("ctrl+enter")
         await pilot.pause()
         assert isinstance(app.screen, HomeScreen)
         assert holder.name == "calc"

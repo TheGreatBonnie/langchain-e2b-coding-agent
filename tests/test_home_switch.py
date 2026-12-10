@@ -35,8 +35,8 @@ async def test_home_submit_switches_to_main_and_runs():
     app = OperatorConsole(_factory, env=ENV, start_home=True)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        app.screen.query_one("#home-input").value = "run ls"
-        await pilot.press("enter")
+        app.screen.query_one("#home-input").text = "run ls"
+        await pilot.press("ctrl+enter")
         await pilot.pause()
         await pilot.pause()
         assert isinstance(app.screen, ConsoleScreen)
@@ -94,8 +94,8 @@ async def test_home_model_picker_stays_on_home():
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         assert isinstance(app.screen, HomeScreen)
-        app.screen.query_one("#home-input").value = "/model"
-        await pilot.press("enter")
+        app.screen.query_one("#home-input").text = "/model"
+        await pilot.press("ctrl+enter")
         await pilot.pause()
         assert isinstance(app.screen, ModelSelectScreen)
         # current=deepseek-pro is highlighted (sorted index 1); up -> deepseek-flash
@@ -112,8 +112,8 @@ async def test_home_model_direct_arg_stays_on_home():
     app = OperatorConsole(_factory, env=ENV_TWO_MODELS, start_home=True)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        app.screen.query_one("#home-input").value = "/model deepseek-flash"
-        await pilot.press("enter")
+        app.screen.query_one("#home-input").text = "/model deepseek-flash"
+        await pilot.press("ctrl+enter")
         await pilot.pause()
         assert isinstance(app.screen, HomeScreen)
         assert app.current_alias == "deepseek-flash"
@@ -126,8 +126,8 @@ async def test_home_models_lists_on_home():
     app = OperatorConsole(_factory, env=ENV_TWO_MODELS, start_home=True)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        app.screen.query_one("#home-input").value = "/models"
-        await pilot.press("enter")
+        app.screen.query_one("#home-input").text = "/models"
+        await pilot.press("ctrl+enter")
         await pilot.pause()
         assert isinstance(app.screen, HomeScreen)
         catalog = _static_text(app.screen.query_one("#home-catalog", Static))
@@ -272,3 +272,25 @@ def test_main_marks_initial_task_explicit_only_when_supplied(monkeypatch):
     entry.main()
     assert captured["initial_task_explicit"] is True
     assert captured["initial_task"] == "explicit task"
+
+
+@pytest.mark.asyncio
+async def test_home_long_prompt_wraps_and_ctrl_enter_submits_full_text():
+    """Home prompt is a wrapping TextArea: long text folds to multiple rows
+    and Ctrl+Enter submits the complete text (tail visible in chat echo)."""
+    from textual.widgets import TextArea
+
+    app = OperatorConsole(_factory, env=ENV, start_home=True)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        area = app.screen.query_one("#home-input", TextArea)
+        area.text = " ".join(f"w{i}" for i in range(60))
+        await pilot.pause()
+        assert area.region.height >= 3
+        await pilot.press("ctrl+enter")
+        await pilot.pause()
+        await pilot.pause()
+        assert not isinstance(app.screen, HomeScreen)
+        assert app.controller.status == AgentStatus.FINISHED
+        from test_chat_streaming import history_text
+        assert "w59" in history_text(app)
