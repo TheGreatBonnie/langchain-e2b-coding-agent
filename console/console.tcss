@@ -1,0 +1,4 @@
+/* console/console.tcss (initial) */
+Screen { layout: vertical; }
+#main { layout: horizontal; height: 1fr; }
+#right { width: 45%; }
