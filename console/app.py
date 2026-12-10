@@ -31,7 +31,6 @@ from console.widgets.model_select import ModelSelectScreen
 from console.widgets.plan import PlanPane
 from console.widgets.project_select import ProjectSelectScreen
 from console.widgets.status_bar import StatusBar
-from console.widgets.tool_log import ToolLogPane
 from console.widgets.welcome import FirstRunScreen
 
 EXAMPLES = ["Write tests for main.py", "Fix the off-by-one in pagination",
@@ -49,7 +48,6 @@ def _main_layout():
                 yield InputPane()
                 yield Static("", id="prompt-model", classes="muted")
         with Vertical(id="right"):
-            yield ToolLogPane()
             with TabbedContent():
                 with TabPane("Plan", id="plan"):
                     yield PlanPane()
@@ -244,10 +242,8 @@ class OperatorConsole(App):
         elif isinstance(event, PlanUpdated):
             self.query_one(PlanPane).render_todos(event.todos)
         elif isinstance(event, ToolCallStarted):
-            self.query_one(ToolLogPane).upsert_started(event)
             chat.set_activity(f"Running {event.name}…")
         elif isinstance(event, ToolCallResult):
-            self.query_one(ToolLogPane).upsert_result(event)
             chat.add_tool_result(event)
             chat.set_activity("Thinking…")
         elif isinstance(event, AgentFinished):

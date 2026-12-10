@@ -9,7 +9,6 @@ ChatPane { width: 1fr; height: 1fr; border: none; scrollbar-size: 0 1; }
 #chat-stream { height: auto; padding: 0 1 0 2; }
 #left { width: 1fr; }
 #right { width: 28%; min-width: 28; }
-ToolLogPane { height: 40%; border: none; }
 TabbedContent { height: 1fr; border: none; }
 ModalScreen { align: center middle; }
 #approval { padding: 1 2; background: $surface; border: thick $warning; width: 70; height: auto; }

@@ -223,6 +223,20 @@ async def test_right_panes_are_sidebar_width():
 
 
 @pytest.mark.asyncio
+async def test_sidebar_tabs_fill_full_height_no_tool_log():
+    """Tool Log pane removed: TabbedContent owns 100% of sidebar height."""
+    from textual.widgets import DataTable, TabbedContent
+
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        right = app.query_one("#right")
+        tabs = app.query_one(TabbedContent)
+        assert len(right.query(DataTable)) == 0
+        assert tabs.region.height == right.region.height
+
+
+@pytest.mark.asyncio
 async def test_thinking_indicator_shows_until_first_message():
     import asyncio as _asyncio
 
@@ -258,20 +272,6 @@ async def test_thinking_indicator_shows_until_first_message():
         await pilot.pause()
         content = getattr(app.query_one("#chat-stream", Static), "_Static__content", "")
         assert str(getattr(content, "markup", None) or content or "") == ""
-
-
-@pytest.mark.asyncio
-async def test_tool_log_shows_elapsed():
-    from console.events import ToolCallResult, ToolCallStarted
-    from console.widgets.tool_log import ToolLogPane
-
-    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
-    async with app.run_test(size=(120, 40)) as pilot:
-        pane = app.query_one(ToolLogPane)
-        pane.upsert_started(ToolCallStarted("c1", "execute", "ls"))
-        pane.upsert_result(ToolCallResult("c1", True, exit_code=0))
-        elapsed = str(pane.get_cell_at((0, 4)))
-        assert elapsed.endswith("s")
 
 
 @pytest.mark.asyncio
@@ -463,13 +463,11 @@ async def test_panes_have_no_border():
     from textual.widgets import TabbedContent
 
     from console.widgets.chat_pane import ChatPane
-    from console.widgets.tool_log import ToolLogPane
 
     app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        for widget in (app.query_one(ChatPane), app.query_one(ToolLogPane),
-                       app.query_one(TabbedContent)):
+        for widget in (app.query_one(ChatPane), app.query_one(TabbedContent)):
             assert "round" not in str(widget.styles.border)
 
 
