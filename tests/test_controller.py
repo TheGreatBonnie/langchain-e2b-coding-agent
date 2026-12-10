@@ -1,6 +1,6 @@
 import pytest
 from console.controller import AgentController
-from console.events import AgentFinished, ApprovalRequested, ToolCallStarted
+from console.events import AgentError, AgentFinished, ApprovalRequested, ToolCallStarted
 from console.runner import ScriptedRunner, ApprovalDecision
 from console.events import AgentStatus
 
@@ -37,6 +37,82 @@ async def test_approval_request_transitions_and_approve():
     assert ctrl.status == AgentStatus.AWAITING_APPROVAL
     _ = [e async for e in ctrl.approve(True)]
     assert ctrl.status in (AgentStatus.RUNNING, AgentStatus.FINISHED)
+
+
+@pytest.mark.asyncio
+async def test_start_factory_exception_becomes_agent_error():
+    def boom_factory(task):
+        raise RuntimeError("boom")
+
+    ctrl = AgentController(boom_factory)
+    got = [e async for e in ctrl.start("x")]
+    assert len(got) == 1 and isinstance(got[0], AgentError)
+    assert "boom" in got[0].message
+    assert ctrl.status == AgentStatus.ERROR
+    assert ctrl.last_error is not None and "boom" in ctrl.last_error
+
+
+@pytest.mark.asyncio
+async def test_start_stream_exception_becomes_agent_error():
+    class BadRunner:
+        async def stream(self):
+            raise RuntimeError("stream boom")
+            yield  # pragma: no cover
+        async def resume(self, decision):
+            return
+            yield  # pragma: no cover
+        async def cancel(self):
+            pass
+
+    ctrl = AgentController(lambda t: BadRunner())
+    got = [e async for e in ctrl.start("x")]
+    assert any(isinstance(e, AgentError) and "stream boom" in e.message for e in got)
+    assert ctrl.status == AgentStatus.ERROR
+    assert ctrl.last_error is not None and "stream boom" in ctrl.last_error
+
+
+@pytest.mark.asyncio
+async def test_steer_factory_exception_becomes_agent_error():
+    calls = {"n": 0}
+
+    def factory(task):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise RuntimeError("steer boom")
+        return ScriptedRunner([AgentFinished("x")])
+
+    ctrl = AgentController(factory)
+    _ = [e async for e in ctrl.start("original")]
+    got = [e async for e in ctrl.steer("more")]
+    assert any(isinstance(e, AgentError) and "steer boom" in e.message for e in got)
+    assert ctrl.status == AgentStatus.ERROR
+
+
+@pytest.mark.asyncio
+async def test_approve_resume_exception_becomes_agent_error():
+    class BadResume:
+        async def stream(self):
+            yield ApprovalRequested("i1", [], [])
+        async def resume(self, decision):
+            raise RuntimeError("resume boom")
+            yield  # pragma: no cover
+        async def cancel(self):
+            pass
+
+    ctrl = AgentController(lambda t: BadResume())
+    _ = [e async for e in ctrl.start("t")]
+    assert ctrl.status == AgentStatus.AWAITING_APPROVAL
+    got = [e async for e in ctrl.approve(True)]
+    assert any(isinstance(e, AgentError) and "resume boom" in e.message for e in got)
+    assert ctrl.status == AgentStatus.ERROR
+
+
+@pytest.mark.asyncio
+async def test_start_clears_instruction_history():
+    ctrl, _ = make_controller([AgentFinished("x")])
+    ctrl.instruction_history = ["old instruction"]
+    _ = [e async for e in ctrl.start("fresh")]
+    assert ctrl.instruction_history == []
 
 
 @pytest.mark.asyncio

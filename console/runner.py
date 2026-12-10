@@ -53,13 +53,14 @@ class ScriptedRunner:
 GATED_TOOLS = {"execute": True, "write_file": True, "edit_file": True}
 
 
-def _resume_command(approve: bool, reason: str) -> Command:
+def _resume_command(approve: bool, reason: str, count: int = 1) -> Command:
+    count = max(1, int(count))
     if approve:
-        return Command(resume={"decisions": [{"type": "approve"}]})
-    return Command(resume={"decisions": [{
-        "type": "reject",
-        "message": reason or "User rejected this action. Do not retry it unless asked.",
-    }]})
+        return Command(resume={"decisions": [{"type": "approve"} for _ in range(count)]})
+    message = reason or "User rejected this action. Do not retry it unless asked."
+    return Command(resume={"decisions": [
+        {"type": "reject", "message": message} for _ in range(count)
+    ]})
 
 
 def _field(obj, name, default=None):
@@ -153,6 +154,7 @@ class RealRunner(SessionRunner):
         self._task = ""
         self._config = {"configurable": {"thread_id": session_id}}
         self._seen: set[str] = set()
+        self._pending_count = 1
         self._diff_queue: list[AgentEvent] = []
         self.backend = DiffTrackingBackend(backend, self._handle_diff)
         self._graph = None
@@ -171,7 +173,8 @@ class RealRunner(SessionRunner):
         return out
 
     async def stream(self) -> AsyncIterator[AgentEvent]:
-        yield AgentStarted(session_id=self._session_id, task=self._task, model=str(self._model_name))
+        yield AgentStarted(session_id=self._session_id, task=self._task, model=str(self._model_name),
+                           sandbox_id=getattr(self._sandbox, "sandbox_id", None))
         try:
             if self._cancelled:
                 return
@@ -184,7 +187,9 @@ class RealRunner(SessionRunner):
                 for e in self._drain_diffs():
                     yield e
                 for e in _snapshot_to_events(snapshot, self._seen):
-                    interrupted = interrupted or isinstance(e, ApprovalRequested)
+                    if isinstance(e, ApprovalRequested):
+                        self._pending_count = max(1, len(e.actions))
+                        interrupted = True
                     yield e
                 if interrupted:
                     return
@@ -200,7 +205,7 @@ class RealRunner(SessionRunner):
             for d in self._drain_diffs():
                 yield d
             async for snapshot in self._graph.astream(
-                _resume_command(decision.approve, decision.reason),
+                _resume_command(decision.approve, decision.reason, count=getattr(self, "_pending_count", 1) or 1),
                 stream_mode="values", config=self._config):
                 if self._cancelled:
                     return
@@ -208,7 +213,9 @@ class RealRunner(SessionRunner):
                 for e in self._drain_diffs():
                     yield e
                 for e in _snapshot_to_events(snapshot, self._seen):
-                    interrupted = interrupted or isinstance(e, ApprovalRequested)
+                    if isinstance(e, ApprovalRequested):
+                        self._pending_count = max(1, len(e.actions))
+                        interrupted = True
                     yield e
                 if interrupted:
                     return

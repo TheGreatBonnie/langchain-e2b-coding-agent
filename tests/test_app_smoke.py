@@ -68,7 +68,10 @@ def _factory(task):
 
 @pytest.mark.asyncio
 async def test_console_runs_a_scripted_task_and_updates_panes():
-    app = OperatorConsole(_factory, env={"REQUESTY_API_KEY": "k", "REQUESTY_BASE_URL": "u", "E2B_API_KEY": "e"})
+    app = OperatorConsole(_factory, env={
+        "E2B_API_KEY": "e", "NEBIUS_API_KEY": "k",
+        "NEBIUS_MODEL": "m", "NEBIUS_BASE_URL": "https://x/v1",
+    })
     async with app.run_test() as pilot:
         app.query_one("#input").value = "run ls"
         await pilot.press("ctrl+enter")
@@ -129,10 +132,220 @@ async def test_cancel_binding_resets_to_idle(monkeypatch):
     async def slow_stream(self):
         yield AgentStarted("s", "t", "m")
     monkeypatch.setattr(ScriptedRunner, "stream", slow_stream)
-    app = OperatorConsole(lambda t: ScriptedRunner([]), env={"REQUESTY_API_KEY": "k", "REQUESTY_BASE_URL": "u", "E2B_API_KEY": "e"})
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env={
+        "E2B_API_KEY": "e", "NEBIUS_API_KEY": "k",
+        "NEBIUS_MODEL": "m", "NEBIUS_BASE_URL": "https://x/v1",
+    })
     async with app.run_test() as pilot:
         app.query_one("#input").value = "x"
         await pilot.press("ctrl+enter")
         await pilot.press("ctrl+c")
         await pilot.pause()
         assert app.controller.status in (AgentStatus.IDLE, AgentStatus.FINISHED)
+
+
+# --- Final fix wave ---
+
+ENV_FULL = {
+    "E2B_API_KEY": "e",
+    "NEBIUS_API_KEY": "k",
+    "NEBIUS_MODEL": "deepseek-ai/DeepSeek-V4-Pro-0813",
+    "NEBIUS_BASE_URL": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+}
+
+
+def _static_texts(app):
+    from textual.widgets import Static
+    texts = []
+    try:
+        widgets = list(app.screen.query(Static))
+    except Exception:
+        widgets = list(app.query(Static))
+    for w in widgets:
+        for attr in ("renderable", "_renderable", "content", "_content"):
+            val = getattr(w, attr, None)
+            if val is not None:
+                texts.append(str(val))
+                break
+    return texts
+
+
+class _NestedApprovalRunner:
+    def __init__(self):
+        self.resumes = []
+
+    async def stream(self):
+        yield AgentStarted("s", "t", "m")
+        yield ApprovalRequested("i1", [{"name": "execute", "args": {"command": "ls"}}], [])
+
+    async def resume(self, decision):
+        self.resumes.append(decision)
+        if len(self.resumes) == 1:
+            yield ApprovalRequested("i2", [{"name": "execute", "args": {"command": "pwd"}}], [])
+        else:
+            yield AgentFinished("done")
+
+    async def cancel(self):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_nested_approvals_are_pumped_recursively():
+    runner = _NestedApprovalRunner()
+    app = OperatorConsole(lambda t: runner, env=ENV_FULL)
+    async with app.run_test() as pilot:
+        app.query_one("#input").value = "do nested thing"
+        await pilot.press("ctrl+enter")
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, ApprovalScreen), f"screen={app.screen!r} status={app.controller.status}"
+        await pilot.press("a")
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, ApprovalScreen), f"screen={app.screen!r} status={app.controller.status} resumes={runner.resumes}"
+        await pilot.press("a")
+        await pilot.pause()
+        await pilot.pause()
+        assert len(runner.resumes) == 2
+        assert app.controller.status == AgentStatus.FINISHED
+
+
+@pytest.mark.asyncio
+async def test_submit_blocked_when_nebius_missing():
+    calls = []
+
+    def factory(task):
+        calls.append(task)
+        from console.runner import ScriptedRunner
+        return ScriptedRunner([])
+
+    app = OperatorConsole(factory, env={"E2B_API_KEY": "e"})
+    async with app.run_test() as pilot:
+        app.query_one("#input").value = "hello task"
+        await pilot.press("ctrl+enter")
+        await pilot.pause()
+        assert app.controller.status == AgentStatus.IDLE
+        assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_busy_agent_error_does_not_clobber_running():
+    from console.app import AgentEventMessage
+    from console.events import AgentError
+    from console.runner import ScriptedRunner
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL)
+    async with app.run_test() as pilot:
+        app.controller.status = AgentStatus.RUNNING
+        app._apply(AgentEventMessage(AgentError("busy")))
+        await pilot.pause()
+        assert app.controller.status == AgentStatus.RUNNING
+
+
+@pytest.mark.asyncio
+async def test_agent_error_applies_and_notifies():
+    from console.app import AgentEventMessage
+    from console.events import AgentError
+    from console.runner import ScriptedRunner
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL)
+    async with app.run_test() as pilot:
+        app._apply(AgentEventMessage(AgentError("kaput")))
+        await pilot.pause()
+        assert app.controller.status == AgentStatus.ERROR
+        assert app.controller.last_error == "kaput"
+
+
+@pytest.mark.asyncio
+async def test_help_command_pushes_first_run_screen():
+    from console.runner import ScriptedRunner
+    from console.widgets.welcome import FirstRunScreen
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL)
+    async with app.run_test() as pilot:
+        app.query_one("#input").value = "/help"
+        await pilot.press("ctrl+enter")
+        await pilot.pause()
+        assert isinstance(app.screen, FirstRunScreen)
+
+
+@pytest.mark.asyncio
+async def test_diff_command_activates_diff_tab():
+    from textual.widgets import TabbedContent
+    from console.runner import ScriptedRunner
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL)
+    async with app.run_test() as pilot:
+        app.query_one("#input").value = "/diff"
+        await pilot.press("ctrl+enter")
+        await pilot.pause()
+        assert app.query_one(TabbedContent).active == "diff"
+
+
+@pytest.mark.asyncio
+async def test_demo_command_notifies_without_crash():
+    from console.runner import ScriptedRunner
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL)
+    async with app.run_test() as pilot:
+        before = app.controller.status
+        app.query_one("#input").value = "/demo"
+        await pilot.press("ctrl+enter")
+        await pilot.pause()
+        assert app.controller.status == before
+
+
+@pytest.mark.asyncio
+async def test_quit_command_exits_app():
+    from console.runner import ScriptedRunner
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL)
+    async with app.run_test() as pilot:
+        app.query_one("#input").value = "/quit"
+        await pilot.press("ctrl+enter")
+        await pilot.pause()
+        # Textual sets _exit=True (bool) on exit and is_running flips off.
+        # Verified manually: _exit is False before /quit, True after.
+        assert app._exit is True
+
+
+@pytest.mark.asyncio
+async def test_initial_task_prefills_input():
+    from console.runner import ScriptedRunner
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL, initial_task="hello")
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.query_one("#input").value == "hello"
+
+
+@pytest.mark.asyncio
+async def test_app_applies_agent_started_sandbox_id():
+    from console.app import AgentEventMessage
+    from console.runner import ScriptedRunner
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL)
+    async with app.run_test() as pilot:
+        app._apply(AgentEventMessage(AgentStarted("s", "t", "m", sandbox_id="sb-123")))
+        await pilot.pause()
+        assert app.sandbox_id == "sb-123"
+
+
+@pytest.mark.asyncio
+async def test_approval_modal_shows_write_and_edit_previews():
+    write_req = ApprovalRequested("i1", [{"name": "write_file", "args": {
+        "file_path": "/home/user/projects/a.py", "content": "UNIQUE_WRITE_CONTENT_123\nsecond line"}}], [])
+    edit_req = ApprovalRequested("i2", [{"name": "edit_file", "args": {
+        "file_path": "/home/user/projects/a.py",
+        "old_string": "UNIQUE_OLD_STRING_456", "new_string": "UNIQUE_NEW_STRING_789"}}], [])
+
+    class AppW(App):
+        def on_mount(self): self.push_screen(ApprovalScreen(write_req))
+
+    class AppE(App):
+        def on_mount(self): self.push_screen(ApprovalScreen(edit_req))
+
+    app_w = AppW()
+    async with app_w.run_test() as pilot:
+        await pilot.pause()
+        texts = _static_texts(app_w)
+        assert any("UNIQUE_WRITE_CONTENT_123" in t for t in texts), texts
+
+    app_e = AppE()
+    async with app_e.run_test() as pilot:
+        await pilot.pause()
+        texts = _static_texts(app_e)
+        assert any("UNIQUE_OLD_STRING_456" in t for t in texts), texts
+        assert any("UNIQUE_NEW_STRING_789" in t for t in texts), texts

@@ -28,7 +28,10 @@ async def test_demo_entry_starts_scripted_run():
     from console.runner import ScriptedRunner
     from console.events import AgentStarted, AgentFinished
     app = OperatorConsole(lambda t: ScriptedRunner([AgentStarted("s", t, "m"), AgentFinished("ok")]), demo=True,
-                          env={"REQUESTY_API_KEY": "k", "REQUESTY_BASE_URL": "u", "E2B_API_KEY": "e"})
+                          env={
+                              "E2B_API_KEY": "e", "NEBIUS_API_KEY": "k",
+                              "NEBIUS_MODEL": "m", "NEBIUS_BASE_URL": "https://x/v1",
+                          })
     async with app.run_test() as pilot:
         app.query_one("#input").value = "demo run"
         await pilot.press("ctrl+enter")

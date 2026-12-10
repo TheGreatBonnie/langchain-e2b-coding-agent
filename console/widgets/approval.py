@@ -9,6 +9,16 @@ from console.render import summarize_args
 _RISKY = [("rm -rf", "recursive delete"), ("curl", "network fetch"), ("| sh", "pipes to shell"),
           ("sudo", "privilege escalation"), ("chmod 777", "world-writable")]
 
+_PREVIEW_FIELDS = {
+    "write_file": (("content", "content"),),
+    "edit_file": (("old", "old_string"), ("new", "new_string")),
+}
+
+
+def _truncate_preview(text: str, max_chars: int = 500, max_lines: int = 20) -> str:
+    lines = text.splitlines()[:max_lines]
+    return "\n".join(lines)[:max_chars]
+
 
 def risk_flags(name: str, args: dict) -> list[str]:
     flags: list[str] = []
@@ -44,8 +54,13 @@ class ApprovalScreen(ModalScreen[ApprovalResult]):
             yield Static("⚠ Approval required", classes="title")
             for action in self.request.actions:
                 name = action.get("name", "?")
-                flags = risk_flags(name, action.get("args", {}))
-                yield Static(f"{name}: {summarize_args(name, action.get('args', {}))}")
+                args = action.get("args", {}) or {}
+                flags = risk_flags(name, args)
+                yield Static(f"{name}: {summarize_args(name, args)}")
+                for label, key in _PREVIEW_FIELDS.get(name, ()):
+                    text = _truncate_preview(str(args.get(key, "") or ""))
+                    if text:
+                        yield Static(f"  {label}: {text}")
                 for flag in flags:
                     yield Static(f"  risk: {flag}", classes="risk")
             yield Input(placeholder="deny reason (optional)", id="reason")

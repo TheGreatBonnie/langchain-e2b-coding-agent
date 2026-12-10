@@ -11,13 +11,13 @@ from textual.widgets import Footer, Header, TabbedContent, TabPane
 from console import commands
 from console.controller import AgentController
 from console.events import (
-    AgentEvent, AgentStatus, ApprovalRequested, DiffProduced, Message,
-    PlanUpdated, ToolCallResult, ToolCallStarted,
+    AgentError, AgentEvent, AgentStarted, AgentStatus, ApprovalRequested,
+    DiffProduced, Message, PlanUpdated, ToolCallResult, ToolCallStarted,
 )
 from console.models import (
     DEFAULT_ALIAS, ModelSelection, UnknownModelError, discover, region_of, resolve,
 )
-from console.preflight import check_env, missing
+from console.preflight import Check, check_env, check_models, missing
 from console.runner import SessionRunner
 from console.widgets.approval import ApprovalScreen
 from console.widgets.chat_pane import ChatPane
@@ -48,13 +48,23 @@ class OperatorConsole(App):
     def __init__(self, runner_factory: Callable[[str], SessionRunner], *,
                  demo: bool = False, first_run: bool = False,
                  env: Mapping[str, str] | None = None,
-                 model_selection: ModelSelection | None = None):
+                 model_selection: ModelSelection | None = None,
+                 initial_task: str = ""):
         super().__init__()
         import os
         self.runner_factory = runner_factory
         self.demo = demo
         self.first_run = first_run
+        self.initial_task = initial_task
+        self.preflight_checks: list[Check] = []
+        self.missing_checks: list[Check] = []
+        self.missing_labels: list[str] = []
+        self.missing: list[str] = []
         self.env = dict(os.environ) if env is None else dict(env)
+        self.preflight_checks = [c for c in check_env(self.env) if c.label == "E2B_API_KEY"] + check_models(self.env)
+        self.missing_checks = [c for c in self.preflight_checks if not c.ok]
+        self.missing_labels = missing(self.preflight_checks)
+        self.missing = self.missing_labels
         self.models = discover(self.env)
         default = (DEFAULT_ALIAS if DEFAULT_ALIAS in self.models
                    else next(iter(self.models), DEFAULT_ALIAS))
@@ -84,10 +94,16 @@ class OperatorConsole(App):
 
     def on_mount(self) -> None:
         self.query_one(StatusBar).update_status(AgentStatus.IDLE, self.current_alias, None, 0, 0)
-        checks = check_env(self.env)
+        checks = [c for c in check_env(self.env) if c.label == "E2B_API_KEY"] + check_models(self.env)
+        self.preflight_checks = checks
+        self.missing_checks = [c for c in checks if not c.ok]
+        self.missing_labels = missing(checks)
+        self.missing = self.missing_labels
         self.query_one(ChatPane).show_welcome({"checks": checks, "examples": EXAMPLES})
-        if missing(checks):
-            self.notify(f"Missing: {', '.join(missing(checks))}", severity="warning")
+        if self.missing_labels:
+            self.notify(f"Missing: {', '.join(self.missing_labels)}", severity="warning")
+        if self.initial_task:
+            self.query_one(InputPane).value = self.initial_task
         if self.first_run and not self.demo:
             self.push_screen(FirstRunScreen())
 
@@ -97,10 +113,21 @@ class OperatorConsole(App):
     @on(AgentEventMessage)
     def _apply(self, msg: AgentEventMessage) -> None:
         event = msg.event
+        if isinstance(event, AgentError):
+            if event.message == "busy":
+                self.notify("Already running", severity="warning")
+                return
+            self.controller._apply(event)
+            self.notify(event.message, severity="error")
+            self._refresh_status()
+            return
         self.controller._apply(event)
         chat = self.query_one(ChatPane)
         if isinstance(event, Message):
             chat.add_event(event)
+        elif isinstance(event, AgentStarted):
+            if event.sandbox_id:
+                self.sandbox_id = event.sandbox_id
         elif isinstance(event, PlanUpdated):
             self.query_one(PlanPane).render_todos(event.todos)
         elif isinstance(event, ToolCallStarted):
@@ -113,23 +140,31 @@ class OperatorConsole(App):
         self.query_one(StatusBar).update_status(
             self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos))
 
-    @work(exclusive=True)
-    async def _pump(self, coro_factory) -> None:
-        async for event in coro_factory():
+    async def _pump_stream(self, stream) -> None:
+        async for event in stream:
             self._post(event)
             if isinstance(event, ApprovalRequested):
                 result = await self.push_screen_wait(ApprovalScreen(event))
-                async for follow in self.controller.approve(result.approve, result.reason):
-                    self._post(follow)
+                await self._pump_stream(self.controller.approve(result.approve, result.reason))
+
+    @work(exclusive=True)
+    async def _pump(self, coro_factory) -> None:
+        await self._pump_stream(coro_factory())
 
     def action_submit_task(self) -> None:
         pane = self.query_one(InputPane)
         cmd = commands.parse(pane.value, self.controller.status)
         pane.value = ""
-        if cmd.kind == "task":
-            self._pump(lambda: self.controller.start(cmd.arg))
-        elif cmd.kind == "steer":
-            self._pump(lambda: self.controller.steer(cmd.arg))
+        if cmd.kind in ("task", "steer"):
+            if not self.demo and self.missing_checks:
+                details = "; ".join(c.detail for c in self.missing_checks)
+                labels = ", ".join(c.label for c in self.missing_checks)
+                self.notify(f"Missing: {labels} — {details}", severity="error")
+                return
+            if cmd.kind == "task":
+                self._pump(lambda: self.controller.start(cmd.arg))
+            else:
+                self._pump(lambda: self.controller.steer(cmd.arg))
         elif cmd.kind == "cancel":
             self.action_cancel_run()
         elif cmd.kind == "connect":
@@ -138,6 +173,17 @@ class OperatorConsole(App):
             self._list_models()
         elif cmd.kind == "model":
             self._change_model(cmd.arg)
+        elif cmd.kind == "quit":
+            self.exit()
+        elif cmd.kind == "help":
+            self.action_toggle_help()
+        elif cmd.kind == "demo":
+            if self.demo:
+                self.notify("Already in demo mode")
+            else:
+                self.notify("Demo runner is only available via --demo launch")
+        elif cmd.kind == "diff":
+            self.query_one(TabbedContent).active = "diff"
 
     def action_cancel_run(self) -> None:
         self._do_cancel()
@@ -189,9 +235,13 @@ class OperatorConsole(App):
         self.notify("Run cancelled")
 
     def action_connect(self) -> None:
-        self.connected = True
-        self.sandbox_id = "sandbox-pending"
-        self.notify("Connect requested")
+        if self.sandbox_id:
+            self.connected = True
+            self.notify(f"Connected: {self.sandbox_id}")
+        elif self.demo:
+            self.notify("Demo mode — no sandbox")
+        else:
+            self.notify("Sandbox connects on first Run (Ctrl+Enter)")
 
     def action_toggle_help(self) -> None:
         self.push_screen(FirstRunScreen())

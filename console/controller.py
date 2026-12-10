@@ -35,20 +35,31 @@ class AgentController:
             yield AgentError(message="busy")
             return
         self.original_task = task
+        self.instruction_history.clear()
         self.status = AgentStatus.RUNNING
-        self._runner = self._factory(task)
-        async for event in self._runner.stream():
-            self._apply(event)
-            yield event
+        try:
+            self._runner = self._factory(task)
+            async for event in self._runner.stream():
+                self._apply(event)
+                yield event
+        except Exception as exc:  # noqa: BLE001 - factory/stream failures must surface as events
+            error = AgentError(message=str(exc))
+            self._apply(error)
+            yield error
 
     async def approve(self, approved: bool, reason: str = "") -> AsyncIterator[AgentEvent]:
         if self.status != AgentStatus.AWAITING_APPROVAL or self._runner is None:
             yield AgentError(message="no pending approval")
             return
         self.status = AgentStatus.RUNNING
-        async for event in self._runner.resume(ApprovalDecision(approve=approved, reason=reason)):
-            self._apply(event)
-            yield event
+        try:
+            async for event in self._runner.resume(ApprovalDecision(approve=approved, reason=reason)):
+                self._apply(event)
+                yield event
+        except Exception as exc:  # noqa: BLE001
+            error = AgentError(message=str(exc))
+            self._apply(error)
+            yield error
 
     def _build_brief(self, instruction: str) -> str:
         progress = "; ".join(self.instruction_history) or "(none)"
@@ -65,10 +76,15 @@ class AgentController:
         self.last_brief = self._build_brief(instruction)
         brief = self.last_brief
         self.status = AgentStatus.RUNNING
-        self._runner = self._factory(brief)
-        async for event in self._runner.stream():
-            self._apply(event)
-            yield event
+        try:
+            self._runner = self._factory(brief)
+            async for event in self._runner.stream():
+                self._apply(event)
+                yield event
+        except Exception as exc:  # noqa: BLE001
+            error = AgentError(message=str(exc))
+            self._apply(error)
+            yield error
 
     async def cancel(self) -> None:
         self.status = AgentStatus.CANCELLING

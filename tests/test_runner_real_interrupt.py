@@ -67,6 +67,57 @@ def test_resume_command_approve_and_reject():
     assert reject.resume["decisions"][0]["message"] == "use pytest"
 
 
+def test_resume_command_count_matches_parallel_calls():
+    approve2 = _resume_command(True, "", count=2)
+    assert approve2.resume == {"decisions": [{"type": "approve"}, {"type": "approve"}]}
+    reject3 = _resume_command(False, "nope", count=3)
+    decisions = reject3.resume["decisions"]
+    assert len(decisions) == 3
+    assert all(d["type"] == "reject" and d["message"] == "nope" for d in decisions)
+
+
+@pytest.mark.asyncio
+async def test_real_runner_records_pending_count_and_resumes_all():
+    class RecordingGraph:
+        def __init__(self):
+            self.commands = []
+
+        async def astream(self, input_arg, **kwargs):
+            self.commands.append(input_arg)
+            if not self.commands or len(self.commands) == 1:
+                yield {"__interrupt__": [{"id": "i1", "value": {
+                    "action_requests": [
+                        {"name": "execute", "args": {"command": "ls"}},
+                        {"name": "write_file", "args": {"file_path": "x", "content": "y"}},
+                    ], "review_configs": []}}]}
+            else:
+                yield {"messages": [{"id": "m9", "type": "ai", "content": "ok"}]}
+
+    graph = RecordingGraph()
+    runner = _runner_with_graph(graph)
+    events = [e async for e in runner.stream()]
+    approval = next(e for e in events if isinstance(e, ApprovalRequested))
+    assert len(approval.actions) == 2
+    assert runner._pending_count == 2
+    resumed = [e async for e in runner.resume(ApprovalDecision(True))]
+    assert isinstance(resumed[-1], AgentFinished)
+    cmd = graph.commands[-1]
+    assert cmd.resume == {"decisions": [{"type": "approve"}, {"type": "approve"}]}
+
+
+@pytest.mark.asyncio
+async def test_agent_started_carries_sandbox_id():
+    class FakeSandbox:
+        sandbox_id = "sb-123"
+
+    runner = RealRunner(_DummyModel(), FakeSandbox(), object(), build_graph=False)
+    runner._graph = _FakeGraph(snapshots=[{"messages": [{"id": "m1", "type": "ai", "content": "hi"}]}])
+    runner._task = "t"
+    events = [e async for e in runner.stream()]
+    started = next(e for e in events if type(e).__name__ == "AgentStarted")
+    assert started.sandbox_id == "sb-123"
+
+
 def test_block_list_content_becomes_message():
     msg = AIMessage(content=[{"type": "text", "text": "hi"}], id="m-block")
     events = _snapshot_to_events({"messages": [msg]}, seen_ids=set())

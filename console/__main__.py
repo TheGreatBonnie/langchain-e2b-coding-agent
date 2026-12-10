@@ -1,10 +1,16 @@
 """Entry point: python -m console [--demo] "<task>"."""
 import argparse
-import asyncio
+import importlib
+import logging
 import os
+from pathlib import Path
+
 from console.app import OperatorConsole
 from console.events import AgentFinished, AgentStarted, ApprovalRequested, DiffProduced, Message, PlanUpdated
 from console.models import DEFAULT_ALIAS, ModelSelection, discover, resolve
+
+REMOTE_CONFIG = "/home/user"
+REMOTE_HOME = "/home/user/projects"
 
 
 def _demo_factory(task: str):
@@ -18,6 +24,71 @@ def _demo_factory(task: str):
         DiffProduced("/home/user/projects/demo.py", "-old\n+new\n", 1, 1),
         AgentFinished("Demo complete"),
     ])
+
+
+def _headless_tools_and_subagents(base, _importer=None, importer=None, import_module=None):
+    """Load web_search/subagents from coding_agent if available; never fatal."""
+    try:
+        importer = _importer or importer or import_module or importlib.import_module
+        ca = importer("coding_agent")
+        tools = [ca.web_search]
+        subagents = ca.load_subagents(Path(base) / "subagents.yaml")
+        return tools, subagents
+    except Exception as exc:  # noqa: BLE001 - degrade gracefully without OpenRouter etc.
+        logging.warning("coding_agent headless helpers unavailable, continuing without them: %s", exc)
+        return [], []
+
+
+def _default_sandbox_creator():
+    from e2b import Sandbox as E2BSandbox
+    from langchain_e2b import E2BSandbox as E2BBackend
+    from console.sandbox import upload_config, upload_project
+
+    sandbox = E2BSandbox.create(timeout=3600)
+    backend = E2BBackend(sandbox=sandbox, workdir=REMOTE_HOME)
+    base = Path(__file__).resolve().parent.parent
+    upload_config(backend, sandbox, base)
+    upload_project(backend, sandbox, base / "projects")
+    return sandbox, backend
+
+
+class _SandboxLease:
+    """Create the E2B sandbox/backend once and reuse it across runs/steers."""
+
+    def __init__(self, creator=None, factory=None, _creator=None, create=None):
+        self._creator = creator or factory or _creator or create or _default_sandbox_creator
+        self._sandbox = None
+        self._backend = None
+        self._pair = None
+
+    @property
+    def sandbox(self):
+        return self._sandbox
+
+    @property
+    def backend(self):
+        return self._backend
+
+    def get_or_create(self):
+        if self._pair is None:
+            result = self._creator()
+            if isinstance(result, (tuple, list)) and len(result) == 2:
+                self._pair = (result[0], result[1])
+            else:
+                self._pair = (result, None)
+            self._sandbox, self._backend = self._pair
+        return self._pair
+
+    def close(self):
+        sandbox = self._sandbox
+        self._sandbox = None
+        self._backend = None
+        self._pair = None
+        if sandbox is not None:
+            try:
+                sandbox.kill()
+            except Exception as exc:  # noqa: BLE001 - best-effort cleanup
+                logging.warning("Failed to kill sandbox on exit: %s", exc)
 
 
 def main() -> None:
@@ -36,11 +107,12 @@ def main() -> None:
     default = DEFAULT_ALIAS if DEFAULT_ALIAS in specs else next(iter(specs), DEFAULT_ALIAS)
     selection = ModelSelection(default)
 
+    lease = _SandboxLease()
     if args.demo:
         factory = _demo_factory
     else:
-        def factory(task: str):
-            return _real_runner(task, selection.alias)
+        def factory(task: str, _lease=lease):
+            return _real_runner(task, selection.alias, lease=_lease)
 
     first_run = False
     if not args.demo:
@@ -53,32 +125,30 @@ def main() -> None:
                 sentinel.write_text("1\n")
             except OSError:
                 pass
-    OperatorConsole(factory, demo=args.demo, first_run=first_run,
-                    model_selection=selection).run()
+    try:
+        OperatorConsole(factory, demo=args.demo, first_run=first_run,
+                        model_selection=selection, initial_task=task).run()
+    finally:
+        lease.close()
 
 
-def _real_runner(task: str, alias: str):  # pragma: no cover - requires E2B credentials
-    from pathlib import Path
+def _real_runner(task: str, alias: str, lease=None):  # pragma: no cover - requires E2B credentials
     from dotenv import load_dotenv
-    from e2b import Sandbox as E2BSandbox
-    from langchain_e2b import E2BSandbox as E2BBackend
     from console.runner import RealRunner, build_chat_model
-    from console.sandbox import upload_config, upload_project
-    import coding_agent as ca
 
     load_dotenv()
     env = dict(os.environ)
     model = build_chat_model(resolve(alias, env), env)
-    sandbox = E2BSandbox.create(timeout=3600)
-    backend = E2BBackend(sandbox=sandbox, workdir=ca.REMOTE_HOME)
-    base = Path(ca.__file__).parent
-    upload_config(backend, sandbox, base)
-    upload_project(backend, sandbox, base / "projects")
+    if lease is None:
+        lease = _SandboxLease()
+    sandbox, backend = lease.get_or_create()
+    base = Path(__file__).resolve().parent.parent
+    tools, subagents = _headless_tools_and_subagents(base)
     runner = RealRunner(model, sandbox, backend,
-                        memory=[f"{ca.REMOTE_CONFIG}/AGENTS.md"],
-                        skills=[f"{ca.REMOTE_CONFIG}/skills/"],
-                        tools=[ca.web_search],
-                        subagents=ca.load_subagents(base / "subagents.yaml"))
+                        memory=[f"{REMOTE_CONFIG}/AGENTS.md"],
+                        skills=[f"{REMOTE_CONFIG}/skills/"],
+                        tools=tools,
+                        subagents=subagents)
     runner._task = task
     return runner
 
