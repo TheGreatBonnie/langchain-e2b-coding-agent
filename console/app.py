@@ -6,7 +6,7 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.message import Message as TMessage
-from textual.widgets import Footer, Header, TabbedContent, TabPane
+from textual.widgets import Footer, Header, Input, TabbedContent, TabPane
 
 from console import commands
 from console.controller import AgentController
@@ -150,6 +150,13 @@ class OperatorConsole(App):
     @work(exclusive=True)
     async def _pump(self, coro_factory) -> None:
         await self._pump_stream(coro_factory())
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Plain Enter in the task input submits (Input consumes the key and
+        posts Submitted instead of reaching App bindings); Ctrl+Enter remains
+        available as an alias via BINDINGS."""
+        if getattr(event.input, "id", None) == "input":
+            self.action_submit_task()
 
     def action_submit_task(self) -> None:
         pane = self.query_one(InputPane)

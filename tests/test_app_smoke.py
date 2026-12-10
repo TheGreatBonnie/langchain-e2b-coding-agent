@@ -349,3 +349,18 @@ async def test_approval_modal_shows_write_and_edit_previews():
         texts = _static_texts(app_e)
         assert any("UNIQUE_OLD_STRING_456" in t for t in texts), texts
         assert any("UNIQUE_NEW_STRING_789" in t for t in texts), texts
+
+
+@pytest.mark.asyncio
+async def test_plain_enter_submits_task():
+    """Plain Enter in the input box submits (Input.Submitted), like Ctrl+Enter."""
+    app = OperatorConsole(_factory, env={
+        "E2B_API_KEY": "e", "NEBIUS_API_KEY": "k",
+        "NEBIUS_MODEL": "m", "NEBIUS_BASE_URL": "https://x/v1",
+    })
+    async with app.run_test() as pilot:
+        app.query_one("#input").value = "run ls"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.controller.status in (AgentStatus.FINISHED, AgentStatus.RUNNING)
+        assert app.query_one("#input").value == ""
