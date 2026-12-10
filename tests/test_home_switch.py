@@ -149,6 +149,33 @@ async def test_home_layout_wordmark_above_input_model_below():
         assert model.region.y >= inp.region.y + inp.region.height
 
 
+def _logo_plain_text(app) -> str:
+    from textual.widgets import Static
+    widget = app.screen.query_one(".logo", Static)
+    return str(getattr(widget, "_Static__content", "") or "")
+
+
+def test_wordmark_text_is_pixel_block_two_tone():
+    from console.widgets.home import wordmark_text
+
+    text = wordmark_text()
+    plain = str(text)
+    lines = plain.split("\n")
+    assert len(lines) == 3
+    assert len({len(line) for line in lines}) == 1  # uniform width -> centers as one block
+    assert "█" in plain
+    styles = {span.style for span in text.spans}
+    assert "grey50" in styles and "white" in styles
+
+
+@pytest.mark.asyncio
+async def test_home_wordmark_falls_back_to_plain_on_narrow_terminal():
+    app = OperatorConsole(_factory, env=ENV, start_home=True)
+    async with app.run_test(size=(50, 40)) as pilot:
+        await pilot.pause()
+        assert _logo_plain_text(app).strip() == "coding-agent"
+
+
 @pytest.mark.asyncio
 async def test_default_cli_task_does_not_skip_home():
     """Regression: `python -m console` with no task must show home, even
