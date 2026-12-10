@@ -12,3 +12,6 @@ TabbedContent { height: 1fr; }
 #approval .risk { color: $error; }
 #first-run { padding: 1 2; background: $surface; border: thick $warning; width: 70; height: auto; }
 #first-run .title { text-style: bold; }
+#model-select { padding: 1 2; background: $surface; border: thick $accent; width: 80; height: auto; }
+#model-select .title { text-style: bold; }
+#model-options { height: auto; max-height: 12; }

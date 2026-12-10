@@ -14,12 +14,16 @@ from console.events import (
     AgentEvent, AgentStatus, ApprovalRequested, DiffProduced, Message,
     PlanUpdated, ToolCallResult, ToolCallStarted,
 )
+from console.models import (
+    DEFAULT_ALIAS, ModelSelection, UnknownModelError, discover, region_of, resolve,
+)
 from console.preflight import check_env, missing
 from console.runner import SessionRunner
 from console.widgets.approval import ApprovalScreen
 from console.widgets.chat_pane import ChatPane
 from console.widgets.diff_pane import DiffPane
 from console.widgets.input_pane import InputPane
+from console.widgets.model_select import ModelSelectScreen
 from console.widgets.plan import PlanPane
 from console.widgets.status_bar import StatusBar
 from console.widgets.tool_log import ToolLogPane
@@ -43,16 +47,25 @@ class OperatorConsole(App):
 
     def __init__(self, runner_factory: Callable[[str], SessionRunner], *,
                  demo: bool = False, first_run: bool = False,
-                 env: Mapping[str, str] | None = None):
+                 env: Mapping[str, str] | None = None,
+                 model_selection: ModelSelection | None = None):
         super().__init__()
         import os
         self.runner_factory = runner_factory
         self.demo = demo
         self.first_run = first_run
         self.env = dict(os.environ) if env is None else dict(env)
+        self.models = discover(self.env)
+        default = (DEFAULT_ALIAS if DEFAULT_ALIAS in self.models
+                   else next(iter(self.models), DEFAULT_ALIAS))
+        self.selection = model_selection or ModelSelection(default)
         self.controller = AgentController(runner_factory)
         self.sandbox_id: str | None = None
         self.connected = False
+
+    @property
+    def current_alias(self) -> str:
+        return self.selection.alias
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -70,7 +83,7 @@ class OperatorConsole(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one(StatusBar).update_status(AgentStatus.IDLE, "unset", None, 0, 0)
+        self.query_one(StatusBar).update_status(AgentStatus.IDLE, self.current_alias, None, 0, 0)
         checks = check_env(self.env)
         self.query_one(ChatPane).show_welcome({"checks": checks, "examples": EXAMPLES})
         if missing(checks):
@@ -98,7 +111,7 @@ class OperatorConsole(App):
             self.query_one(DiffPane).add_diff(event)
         done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
         self.query_one(StatusBar).update_status(
-            self.controller.status, "model", self.sandbox_id, done, len(self.controller.todos))
+            self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos))
 
     @work(exclusive=True)
     async def _pump(self, coro_factory) -> None:
@@ -121,6 +134,10 @@ class OperatorConsole(App):
             self.action_cancel_run()
         elif cmd.kind == "connect":
             self.action_connect()
+        elif cmd.kind == "models":
+            self._list_models()
+        elif cmd.kind == "model":
+            self._change_model(cmd.arg)
 
     def action_cancel_run(self) -> None:
         self._do_cancel()
@@ -128,7 +145,42 @@ class OperatorConsole(App):
     def _refresh_status(self) -> None:
         done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
         self.query_one(StatusBar).update_status(
-            self.controller.status, "model", self.sandbox_id, done, len(self.controller.todos))
+            self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos))
+
+    def _list_models(self) -> None:
+        if not self.models:
+            self.notify("No Nebius models configured — set NEBIUS_* in .env", severity="warning")
+            return
+        lines = [
+            f"{'●' if alias == self.current_alias else '○'} {alias:<20} "
+            f"{spec.model}  [{region_of(spec.base_url)}]"
+            for alias, spec in sorted(self.models.items())
+        ]
+        self.query_one(ChatPane).write_catalog(lines)
+
+    def _change_model(self, alias: str) -> None:
+        if not alias:
+            if not self.models:
+                self.notify("No Nebius models configured — set NEBIUS_* in .env", severity="warning")
+                return
+            self.push_screen(ModelSelectScreen(self.models, self.current_alias), self._on_model_picked)
+            return
+        try:
+            spec = resolve(alias, self.env)
+        except UnknownModelError as exc:
+            self.notify(str(exc), severity="error")
+            return
+        self._apply_model(spec.alias)
+
+    def _on_model_picked(self, alias: str | None) -> None:
+        if alias:
+            self._apply_model(alias)
+
+    def _apply_model(self, alias: str) -> None:
+        self.selection.set(alias)
+        live = self.controller.status in (AgentStatus.RUNNING, AgentStatus.AWAITING_APPROVAL)
+        self.notify(f"model → {alias}{' (next run)' if live else ''}")
+        self._refresh_status()
 
     @work(exclusive=True)
     async def _do_cancel(self) -> None:

@@ -1,8 +1,10 @@
 """Entry point: python -m console [--demo] "<task>"."""
 import argparse
 import asyncio
+import os
 from console.app import OperatorConsole
 from console.events import AgentFinished, AgentStarted, ApprovalRequested, DiffProduced, Message, PlanUpdated
+from console.models import DEFAULT_ALIAS, ModelSelection, discover, resolve
 
 
 def _demo_factory(task: str):
@@ -24,7 +26,17 @@ def main() -> None:
     parser.add_argument("--demo", action="store_true")
     args = parser.parse_args()
     task = " ".join(args.task)
-    factory = _demo_factory if args.demo else _real_factory
+
+    specs = discover(os.environ)
+    default = DEFAULT_ALIAS if DEFAULT_ALIAS in specs else next(iter(specs), DEFAULT_ALIAS)
+    selection = ModelSelection(default)
+
+    if args.demo:
+        factory = _demo_factory
+    else:
+        def factory(task: str):
+            return _real_runner(task, selection.alias)
+
     first_run = False
     if not args.demo:
         from pathlib import Path
@@ -36,25 +48,28 @@ def main() -> None:
                 sentinel.write_text("1\n")
             except OSError:
                 pass
-    OperatorConsole(factory, demo=args.demo, first_run=first_run).run()
+    OperatorConsole(factory, demo=args.demo, first_run=first_run,
+                    model_selection=selection).run()
 
 
-def _real_factory(task: str):  # pragma: no cover - requires E2B credentials
+def _real_runner(task: str, alias: str):  # pragma: no cover - requires E2B credentials
     from pathlib import Path
     from dotenv import load_dotenv
     from e2b import Sandbox as E2BSandbox
     from langchain_e2b import E2BSandbox as E2BBackend
-    from console.runner import RealRunner
+    from console.runner import RealRunner, build_chat_model
     from console.sandbox import upload_config, upload_project
     import coding_agent as ca
 
     load_dotenv()
+    env = dict(os.environ)
+    model = build_chat_model(resolve(alias, env), env)
     sandbox = E2BSandbox.create(timeout=3600)
     backend = E2BBackend(sandbox=sandbox, workdir=ca.REMOTE_HOME)
     base = Path(ca.__file__).parent
     upload_config(backend, sandbox, base)
     upload_project(backend, sandbox, base / "projects")
-    runner = RealRunner(ca.llm, sandbox, backend,
+    runner = RealRunner(model, sandbox, backend,
                         memory=[f"{ca.REMOTE_CONFIG}/AGENTS.md"],
                         skills=[f"{ca.REMOTE_CONFIG}/skills/"],
                         tools=[ca.web_search],

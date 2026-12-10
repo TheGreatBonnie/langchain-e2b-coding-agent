@@ -76,6 +76,53 @@ async def test_console_runs_a_scripted_task_and_updates_panes():
         assert app.controller.status in (AgentStatus.FINISHED, AgentStatus.RUNNING)
 
 
+from console.models import ModelSelection
+
+ENV_NEBIUS = {
+    "NEBIUS_API_KEY": "k",
+    "NEBIUS_MODEL": "deepseek-ai/DeepSeek-V4-Pro-0813",
+    "NEBIUS_BASE_URL": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+    "NEBIUS_DEEPSEEK_FLASH_MODEL": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "NEBIUS_DEEPSEEK_FLASH_BASE_URL": "https://api.tokenfactory.us-north1.nebius.com/v1/",
+}
+
+
+@pytest.mark.asyncio
+async def test_model_command_switches_alias():
+    from console.runner import ScriptedRunner
+    sel = ModelSelection("deepseek-pro")
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS, model_selection=sel)
+    async with app.run_test() as pilot:
+        app.query_one("#input").value = "/model deepseek-flash"
+        await pilot.press("ctrl+enter")
+        await pilot.pause()
+        assert sel.alias == "deepseek-flash"
+        assert app.current_alias == "deepseek-flash"
+
+
+@pytest.mark.asyncio
+async def test_unknown_model_is_rejected():
+    from console.runner import ScriptedRunner
+    sel = ModelSelection("deepseek-pro")
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS, model_selection=sel)
+    async with app.run_test() as pilot:
+        app.query_one("#input").value = "/model nope"
+        await pilot.press("ctrl+enter")
+        await pilot.pause()
+        assert sel.alias == "deepseek-pro"
+
+
+@pytest.mark.asyncio
+async def test_models_command_lists_without_error():
+    from console.runner import ScriptedRunner
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS)
+    async with app.run_test() as pilot:
+        app.query_one("#input").value = "/models"
+        await pilot.press("ctrl+enter")
+        await pilot.pause()
+        assert app.current_alias == "deepseek-pro"
+
+
 @pytest.mark.asyncio
 async def test_cancel_binding_resets_to_idle(monkeypatch):
     from console.runner import ScriptedRunner

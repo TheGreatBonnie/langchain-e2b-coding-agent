@@ -345,3 +345,7 @@ uv run python -m console "Write tests for main.py"
 
 Panes: Chat · Tool Log · Plan · Diff, with approve/deny gates on `execute`,
 `write_file`, and `edit_file`. See `docs/superpowers/specs/2026-12-10-textual-operator-console-design.md`.
+
+Switch models in-session: `/models` lists the Nebius models, `/model <alias>`
+selects one (applies to the next run). Aliases: `deepseek-pro`,
+`deepseek-flash`, `deepseek-flash-fast`, `glm-flash`, `minimax-flash`.

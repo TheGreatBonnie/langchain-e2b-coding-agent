@@ -18,3 +18,12 @@ def test_slash_commands_parse():
     assert parse("/diff app/main.py", AgentStatus.IDLE).arg == "app/main.py"
     assert parse("/help", AgentStatus.IDLE).kind == "help"
     assert parse("  ", AgentStatus.IDLE).kind == "noop"
+
+
+from console.commands import Command
+
+
+def test_model_commands_parse():
+    assert parse("/model", AgentStatus.IDLE) == Command("model", "")
+    assert parse("/model deepseek-flash", AgentStatus.IDLE) == Command("model", "deepseek-flash")
+    assert parse("/models", AgentStatus.RUNNING) == Command("models", "")
