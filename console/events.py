@@ -1,0 +1,78 @@
+"""Typed event stream between the agent layer and the UI."""
+from __future__ import annotations
+from dataclasses import dataclass, field
+from enum import Enum
+
+
+class AgentStatus(str, Enum):
+    IDLE = "idle"
+    RUNNING = "running"
+    AWAITING_APPROVAL = "awaiting_approval"
+    CANCELLING = "cancelling"
+    FINISHED = "finished"
+    ERROR = "error"
+
+
+@dataclass(frozen=True)
+class AgentEvent:
+    pass
+
+
+@dataclass(frozen=True)
+class AgentStarted(AgentEvent):
+    session_id: str
+    task: str
+    model: str
+    sandbox_id: str | None = None
+
+
+@dataclass(frozen=True)
+class Message(AgentEvent):
+    role: str
+    text: str
+
+
+@dataclass(frozen=True)
+class PlanUpdated(AgentEvent):
+    todos: list[dict] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class ToolCallStarted(AgentEvent):
+    id: str
+    name: str
+    args_preview: str = ""
+
+
+@dataclass(frozen=True)
+class ToolCallResult(AgentEvent):
+    id: str
+    ok: bool
+    exit_code: int | None = None
+    output_tail: str = ""
+
+
+@dataclass(frozen=True)
+class DiffProduced(AgentEvent):
+    path: str
+    unified_diff: str
+    added: int = 0
+    removed: int = 0
+
+
+@dataclass(frozen=True)
+class ApprovalRequested(AgentEvent):
+    interrupt_id: str
+    actions: list[dict] = field(default_factory=list)
+    review_configs: list[dict] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class AgentFinished(AgentEvent):
+    text: str = ""
+    duration_s: float = 0.0
+
+
+@dataclass(frozen=True)
+class AgentError(AgentEvent):
+    message: str = ""
