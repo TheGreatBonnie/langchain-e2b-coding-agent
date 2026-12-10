@@ -1,6 +1,37 @@
+import pytest
+from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.types import Command
-from console.events import ApprovalRequested, Message, PlanUpdated, ToolCallStarted
-from console.runner import _snapshot_to_events, _resume_command, RealRunner, GATED_TOOLS
+from console.events import (
+    AgentError, AgentFinished, ApprovalRequested, DiffProduced, Message,
+    PlanUpdated, ToolCallResult, ToolCallStarted,
+)
+from console.runner import (
+    _snapshot_to_events, _resume_command, RealRunner, GATED_TOOLS,
+    ApprovalDecision, SessionRunner,
+)
+
+
+class _FakeGraph:
+    def __init__(self, snapshots=None, error=None):
+        self._snapshots = snapshots or []
+        self._error = error
+
+    async def astream(self, *args, **kwargs):
+        if self._error is not None:
+            raise self._error
+        for snapshot in self._snapshots:
+            yield snapshot
+
+
+class _DummyModel:
+    model_name = "dummy"
+
+
+def _runner_with_graph(graph):
+    runner = RealRunner(_DummyModel(), object(), object(), build_graph=False)
+    runner._graph = graph
+    runner._task = "task"
+    return runner
 
 
 def test_gated_tools_are_the_three_risky_ones():
@@ -34,3 +65,140 @@ def test_resume_command_approve_and_reject():
     reject = _resume_command(False, "use pytest")
     assert reject.resume["decisions"][0]["type"] == "reject"
     assert reject.resume["decisions"][0]["message"] == "use pytest"
+
+
+def test_block_list_content_becomes_message():
+    msg = AIMessage(content=[{"type": "text", "text": "hi"}], id="m-block")
+    events = _snapshot_to_events({"messages": [msg]}, seen_ids=set())
+    texts = [e.text for e in events if isinstance(e, Message)]
+    assert texts == ["hi"]
+
+
+def test_block_str_and_object_content_becomes_message():
+    class Block:
+        text = "obj "
+
+    class FakeMsg:
+        id = "m-fake"
+        type = "ai"
+        content = ["str ", Block()]
+        tool_calls = []
+
+    events = _snapshot_to_events({"messages": [FakeMsg()]}, seen_ids=set())
+    texts = [e.text for e in events if isinstance(e, Message)]
+    assert texts == ["str obj "]
+
+
+def test_tool_message_result_correlates_with_tool_call():
+    msg = ToolMessage(content=[{"type": "text", "text": "out"}], tool_call_id="c1", id="m1", status="error")
+    events = _snapshot_to_events({"messages": [msg]}, seen_ids=set())
+    result = next(e for e in events if isinstance(e, ToolCallResult))
+    assert result.id == "c1" and result.ok is False and "out" in result.output_tail
+
+
+def test_dict_tool_message_error_status_and_fallback_id():
+    snap = {"messages": [
+        {"id": "m2", "type": "tool", "tool_call_id": "c2", "content": "oops", "status": "error"},
+        {"id": "m3", "type": "tool", "content": "fine", "status": "success"},
+    ]}
+    events = _snapshot_to_events(snap, seen_ids=set())
+    results = [e for e in events if isinstance(e, ToolCallResult)]
+    assert [(r.id, r.ok) for r in results] == [("c2", False), ("m3", True)]
+
+
+def test_interrupt_snapshot_keeps_messages_then_all_approvals():
+    snapshot = {
+        "messages": [{"id": "m1", "type": "ai", "content": "hello", "tool_calls": [
+            {"id": "c1", "name": "execute", "args": {"command": "pytest"}}]}],
+        "__interrupt__": [
+            {"id": "i1", "value": {"action_requests": [{"name": "execute"}], "review_configs": []}},
+            {"id": "i2", "value": {"action_requests": [{"name": "write_file"}], "review_configs": []}},
+        ],
+    }
+    seen: set[str] = set()
+    events = _snapshot_to_events(snapshot, seen_ids=seen)
+    assert [type(e).__name__ for e in events] == [
+        "Message", "ToolCallStarted", "ApprovalRequested", "ApprovalRequested"]
+    assert [e.interrupt_id for e in events if isinstance(e, ApprovalRequested)] == ["i1", "i2"]
+    assert "m1" in seen  # co-carried message marked seen, not re-emitted after resume
+
+
+@pytest.mark.asyncio
+async def test_stream_cancel_stops_after_first_snapshot():
+    graph = _FakeGraph(snapshots=[
+        {"messages": [{"id": "m1", "type": "ai", "content": "one"}]},
+        {"messages": [{"id": "m2", "type": "ai", "content": "two"}]},
+    ])
+    runner = _runner_with_graph(graph)
+    gen = runner.stream()
+    first = await anext(gen)
+    second = await anext(gen)
+    assert type(first).__name__ == "AgentStarted"
+    assert isinstance(second, Message) and second.text == "one"
+    await runner.cancel()
+    rest = [e async for e in gen]
+    assert rest == []
+
+
+@pytest.mark.asyncio
+async def test_resume_cancelled_before_loop_yields_nothing():
+    runner = _runner_with_graph(_FakeGraph(snapshots=[{"messages": []}]))
+    await runner.cancel()
+    assert [e async for e in runner.resume(ApprovalDecision(True))] == []
+
+
+@pytest.mark.asyncio
+async def test_resume_error_becomes_agent_error():
+    runner = _runner_with_graph(_FakeGraph(error=RuntimeError("boom")))
+    events = [e async for e in runner.resume(ApprovalDecision(True))]
+    errors = [e for e in events if isinstance(e, AgentError)]
+    assert len(errors) == 1 and "boom" in errors[0].message
+    assert not any(isinstance(e, AgentFinished) for e in events)
+
+
+@pytest.mark.asyncio
+async def test_resume_without_graph_becomes_agent_error():
+    runner = RealRunner(_DummyModel(), object(), object(), build_graph=False)
+    events = [e async for e in runner.resume(ApprovalDecision(True))]
+    assert len(events) == 1 and isinstance(events[0], AgentError)
+
+
+@pytest.mark.asyncio
+async def test_stream_yields_agent_finished_on_natural_completion():
+    graph = _FakeGraph(snapshots=[{"messages": [{"id": "m1", "type": "ai", "content": "done"}]}])
+    runner = _runner_with_graph(graph)
+    events = [e async for e in runner.stream()]
+    assert isinstance(events[-1], AgentFinished) and events[-1].text == ""
+
+
+@pytest.mark.asyncio
+async def test_resume_yields_agent_finished_on_natural_completion():
+    graph = _FakeGraph(snapshots=[{"messages": [{"id": "m1", "type": "ai", "content": "done"}]}])
+    runner = _runner_with_graph(graph)
+    events = [e async for e in runner.resume(ApprovalDecision(True))]
+    assert isinstance(events[-1], AgentFinished) and events[-1].text == ""
+
+
+@pytest.mark.asyncio
+async def test_stream_interrupt_returns_without_agent_finished():
+    graph = _FakeGraph(snapshots=[{"__interrupt__": [
+        {"id": "i1", "value": {"action_requests": [{"name": "execute"}], "review_configs": []}}]}])
+    runner = _runner_with_graph(graph)
+    events = [e async for e in runner.stream()]
+    assert isinstance(events[-1], ApprovalRequested)
+    assert not any(isinstance(e, AgentFinished) for e in events)
+
+
+def test_real_runner_subclasses_session_runner_and_stores_sandbox():
+    sentinel = object()
+    runner = RealRunner(_DummyModel(), sentinel, object(), build_graph=False)
+    assert SessionRunner in RealRunner.__mro__
+    assert runner._sandbox is sentinel
+
+
+def test_handle_diff_is_backend_callback():
+    runner = RealRunner(_DummyModel(), object(), object(), build_graph=False)
+    assert runner.backend._on_diff == runner._handle_diff
+    runner.backend._on_diff(DiffProduced(path="x.txt", unified_diff="d"))
+    drained = runner._drain_diffs()
+    assert len(drained) == 1 and isinstance(drained[0], DiffProduced)

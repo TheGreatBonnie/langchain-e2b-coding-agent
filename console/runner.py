@@ -3,7 +3,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import AsyncIterator, Protocol
 
-from console.events import AgentEvent
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+from console.diff_backend import DiffTrackingBackend
+from console.events import (
+    AgentError, AgentEvent, AgentFinished, AgentStarted, ApprovalRequested,
+    DiffProduced, Message, PlanUpdated, ToolCallResult, ToolCallStarted,
+)
+from console.render import preview, summarize_args
 
 
 @dataclass
@@ -41,16 +49,6 @@ class ScriptedRunner:
         self.cancelled = True
 
 
-from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.types import Command
-
-from console.diff_backend import DiffTrackingBackend
-from console.events import (
-    AgentError, AgentFinished, AgentStarted, ApprovalRequested, DiffProduced,
-    Message, PlanUpdated, ToolCallResult, ToolCallStarted,
-)
-from console.render import preview, summarize_args
-
 GATED_TOOLS = {"execute": True, "write_file": True, "edit_file": True}
 
 
@@ -63,54 +61,91 @@ def _resume_command(approve: bool, reason: str) -> Command:
     }]})
 
 
+def _field(obj, name, default=None):
+    return obj.get(name, default) if isinstance(obj, dict) else getattr(obj, name, default)
+
+
+def _content_text(content) -> str:
+    """Extract plain text from message content: str, or blocks (dict/object/str)."""
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, (list, tuple)):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict):
+                text = block.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+            else:
+                text = getattr(block, "text", None)
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
+    text = getattr(content, "text", None)
+    return text if isinstance(text, str) else ""
+
+
 def _snapshot_to_events(snapshot: dict, seen_ids: set[str]) -> list[AgentEvent]:
     """Normalize one LangGraph state snapshot into AgentEvents (dedup by message id)."""
     events: list[AgentEvent] = []
 
-    interrupt = snapshot.get("__interrupt__")
-    if interrupt:
-        first = interrupt[0]
-        value = getattr(first, "value", first.get("value", {})) if isinstance(first, dict) else first.value
-        iid = getattr(first, "id", None) or (first.get("id") if isinstance(first, dict) else None) or "interrupt"
-        events.append(ApprovalRequested(
-            interrupt_id=str(iid),
-            actions=list(value.get("action_requests", [])),
-            review_configs=list(value.get("review_configs", [])),
-        ))
-        return events
-
     for msg in snapshot.get("messages", []):
-        mid = getattr(msg, "id", None) or (msg.get("id") if isinstance(msg, dict) else None)
+        mid = _field(msg, "id")
         if mid and mid in seen_ids:
             continue
         if mid:
             seen_ids.add(mid)
-        role = getattr(msg, "type", None) or (msg.get("type") if isinstance(msg, dict) else "ai")
-        content = getattr(msg, "content", None) if not isinstance(msg, dict) else msg.get("content")
-        text = content if isinstance(content, str) else ""
+        role = _field(msg, "type") or "ai"
+        text = _content_text(_field(msg, "content"))
         if role in ("ai", "assistant") and text.strip():
             events.append(Message(role="assistant", text=text))
-        tool_calls = getattr(msg, "tool_calls", None) or (msg.get("tool_calls") if isinstance(msg, dict) else None) or []
+        tool_calls = _field(msg, "tool_calls") or []
         for tc in tool_calls:
-            name = tc.get("name", "unknown")
+            name = _field(tc, "name", "unknown") or "unknown"
+            args = _field(tc, "args", {}) or {}
+            if not isinstance(args, dict):
+                args = {}
             events.append(ToolCallStarted(
-                id=tc.get("id", ""), name=name, args_preview=summarize_args(name, tc.get("args", {}))))
+                id=str(_field(tc, "id", "") or ""), name=name,
+                args_preview=summarize_args(name, args)))
         if role == "tool":
-            ok = getattr(msg, "status", "success") != "error"
-            events.append(ToolCallResult(id=str(mid or ""), ok=ok, output_tail=preview(text, 200)))
+            status = _field(msg, "status", "success") or "success"
+            tid = _field(msg, "tool_call_id") or mid or ""
+            events.append(ToolCallResult(
+                id=str(tid), ok=status != "error", output_tail=preview(text, 200)))
 
     todos = snapshot.get("todos")
     if todos:
         events.append(PlanUpdated(todos=list(todos)))
+
+    for interrupt in snapshot.get("__interrupt__") or []:
+        if isinstance(interrupt, dict):
+            value = interrupt.get("value") or {}
+            iid = interrupt.get("id")
+        else:
+            value = getattr(interrupt, "value", None) or {}
+            iid = getattr(interrupt, "id", None)
+        if not isinstance(value, dict):
+            value = {}
+        events.append(ApprovalRequested(
+            interrupt_id=str(iid or "interrupt"),
+            actions=list(value.get("action_requests") or []),
+            review_configs=list(value.get("review_configs") or []),
+        ))
     return events
 
 
-class RealRunner:
+class RealRunner(SessionRunner):
     """Bridges create_deep_agent + E2B to the AgentEvent stream."""
 
     def __init__(self, model, sandbox, backend, *, memory=None, skills=None,
                  tools=None, subagents=None, session_id: str = "session", build_graph: bool = True):
         from deepagents import create_deep_agent
+        self._sandbox = sandbox
         self._session_id = session_id
         self._model_name = getattr(model, "model_name", None) or getattr(model, "model", "model")
         self._cancelled = False
@@ -118,7 +153,7 @@ class RealRunner:
         self._config = {"configurable": {"thread_id": session_id}}
         self._seen: set[str] = set()
         self._diff_queue: list[AgentEvent] = []
-        self.backend = DiffTrackingBackend(backend, self._diff_queue.append)
+        self.backend = DiffTrackingBackend(backend, self._handle_diff)
         self._graph = None
         if build_graph:
             self._graph = create_deep_agent(
@@ -137,9 +172,13 @@ class RealRunner:
     async def stream(self) -> AsyncIterator[AgentEvent]:
         yield AgentStarted(session_id=self._session_id, task=self._task, model=str(self._model_name))
         try:
+            if self._cancelled:
+                return
             async for snapshot in self._graph.astream(
                 {"messages": [("user", self._task)]},
                 stream_mode="values", config=self._config):
+                if self._cancelled:
+                    return
                 interrupted = False
                 for e in self._drain_diffs():
                     yield e
@@ -148,23 +187,34 @@ class RealRunner:
                     yield e
                 if interrupted:
                     return
+            if not self._cancelled:
+                yield AgentFinished(text="")
         except Exception as exc:  # noqa: BLE001
             yield AgentError(message=str(exc))
 
     async def resume(self, decision: ApprovalDecision) -> AsyncIterator[AgentEvent]:
-        for d in self._drain_diffs():
-            yield d
-        async for snapshot in self._graph.astream(
-            _resume_command(decision.approve, decision.reason),
-            stream_mode="values", config=self._config):
-            interrupted = False
-            for e in self._drain_diffs():
-                yield e
-            for e in _snapshot_to_events(snapshot, self._seen):
-                interrupted = interrupted or isinstance(e, ApprovalRequested)
-                yield e
-            if interrupted:
-                return
+        if self._cancelled:
+            return
+        try:
+            for d in self._drain_diffs():
+                yield d
+            async for snapshot in self._graph.astream(
+                _resume_command(decision.approve, decision.reason),
+                stream_mode="values", config=self._config):
+                if self._cancelled:
+                    return
+                interrupted = False
+                for e in self._drain_diffs():
+                    yield e
+                for e in _snapshot_to_events(snapshot, self._seen):
+                    interrupted = interrupted or isinstance(e, ApprovalRequested)
+                    yield e
+                if interrupted:
+                    return
+            if not self._cancelled:
+                yield AgentFinished(text="")
+        except Exception as exc:  # noqa: BLE001
+            yield AgentError(message=str(exc))
 
     async def cancel(self) -> None:
         self._cancelled = True
