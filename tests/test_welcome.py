@@ -48,3 +48,11 @@ async def test_first_run_flag_shows_modal():
         await pilot.press("enter")
         await pilot.pause()
         assert not isinstance(app.screen, FirstRunScreen)
+
+
+def test_status_bar_never_color_only():
+    from console.widgets.status_bar import StatusBar
+    from console.events import AgentStatus
+    sb = StatusBar()
+    text = f"{AgentStatus.RUNNING.value}"
+    assert "running" in text

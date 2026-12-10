@@ -335,3 +335,13 @@ The agent auto-inherits `execute`, `read_file`, `write_file`, `edit_file`, `glob
 - **Separation of concerns** — Agent config lives at `/home/user/`, target project at `/home/user/projects/`. This keeps the agent's own configuration separate from the codebase it's modifying.
 - **One API key for all LLMs** — OpenRouter provides a single endpoint for 300+ models. No vendor lock-in.
 - **Zero-cost web search** — DuckDuckGo requires no API key, making the researcher subagent work out of the box.
+
+## Operator Console (Textual TUI)
+
+```bash
+uv run python -m console --demo            # zero-cost scripted demo
+uv run python -m console "Write tests for main.py"
+```
+
+Panes: Chat · Tool Log · Plan · Diff, with approve/deny gates on `execute`,
+`write_file`, and `edit_file`. See `docs/superpowers/specs/2026-12-10-textual-operator-console-design.md`.

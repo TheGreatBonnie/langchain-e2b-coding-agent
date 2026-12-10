@@ -36,7 +36,7 @@ class AgentEventMessage(TMessage):
 
 
 class OperatorConsole(App):
-    CSS_PATH = "console.tcss"
+    CSS_PATH = ["console.tcss", "theme.tcss"]
     BINDINGS = [("ctrl+enter", "submit_task", "Run"), ("ctrl+c", "cancel_run", "Cancel"),
                 ("ctrl+g", "connect", "Connect"), ("f1", "toggle_help", "Help"),
                 ("ctrl+q", "quit", "Quit")]

@@ -1,0 +1,7 @@
+/* console/theme.tcss */
+$idle: $text-muted;
+$running: $warning;
+$awaiting: $accent;
+$error: $error;
+Screen { background: $background; }
+Input:focus { border: tall $accent; }
