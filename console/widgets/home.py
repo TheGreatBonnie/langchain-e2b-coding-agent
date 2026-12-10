@@ -21,36 +21,37 @@ from console.preflight import Check
 # 3-row pixel font (block glyphs): terminals have fixed cells, so a "large
 # font" is drawn from █ cells — cf. OpenCode's block-letter wordmark.
 FONT = {
-    "c": ["███", "█  ", "███"],
-    "o": ["███", "█ █", "███"],
-    "d": ["██ ", "█ █", "███"],
-    "i": ["███", " █ ", "███"],
-    "n": ["██ ", "█ █", "█ █"],
-    "g": ["███", "█ █", " ██"],
-    "-": ["   ", "███", "   "],
-    "a": [" █ ", "█ █", "███"],
-    "e": ["███", "██ ", "███"],
-    "t": ["███", " █ ", " █ "],
+    "c": [" ██ ", "█  █", "█   ", "█  █", " ██ "],
+    "o": [" ██ ", "█  █", "█  █", "█  █", " ██ "],
+    "d": ["  ██", " █ █", "█  █", "█  █", "████"],
+    "i": ["███ ", " █  ", " █  ", " █  ", "███ "],
+    "n": ["█  █", "██ █", "█ █ ", "█  █", "█  █"],
+    "g": [" ██ ", "█  █", "█  █", " ██ ", "  ██"],
+    "-": ["    ", "    ", "████", "    ", "    "],
+    "a": [" ██ ", "█  █", "████", "█  █", "█  █"],
+    "e": ["████", "█   ", "████", "█   ", "████"],
+    "t": ["████", " █  ", " █  ", " █  ", " █  "],
 }
 
-_MIN_PIXEL_WIDTH = 64
+_MIN_PIXEL_WIDTH = 72
 
 
 def wordmark_text(word: str = "coding-agent", split: int = 7) -> Text:
     """Render `word` as two-tone pixel-block text ('coding-' grey, rest white)."""
     glyph_w = len(next(iter(FONT.values()))[0])
+    nrows = len(next(iter(FONT.values())))
     cell = glyph_w + 1  # glyph + one separating space
-    rows = ["", "", ""]
+    rows = [""] * nrows
     for ch in word.lower():
         glyph = FONT[ch]
-        for i in range(3):
+        for i in range(nrows):
             rows[i] += glyph[i].ljust(glyph_w) + " "
     split_cells = split * cell
     text = Text()
     for i, row in enumerate(rows):
         if i:
             text.append("\n")
-        text.append(row[:split_cells], style="grey50")
+        text.append(row[:split_cells], style="#9e9e9e")
         text.append(row[split_cells:], style="white")
     return text
 
@@ -72,11 +73,12 @@ class HomeScreen(Screen):
         # and everything else sit underneath it.
         with Vertical(id="home"):
             yield Static(self._logo_renderable(), classes="logo", id="home-logo")
-            yield Input(placeholder="Describe a task…", id="home-input")
-            yield Static(
-                f"model: {self.model_alias}",
-                classes="muted", id="home-model",
-            )
+            with Vertical(id="home-prompt"):
+                yield Input(placeholder="Describe a task…", id="home-input")
+                yield Static(
+                    f"model: {self.model_alias}",
+                    classes="muted", id="home-model",
+                )
             yield Static("", id="home-catalog")
             yield Static(
                 "enter run · /model switch model · esc skip · ctrl+q quit",

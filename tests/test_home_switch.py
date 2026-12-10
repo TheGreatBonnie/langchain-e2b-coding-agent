@@ -149,6 +149,24 @@ async def test_home_layout_wordmark_above_input_model_below():
         assert model.region.y >= inp.region.y + inp.region.height
 
 
+@pytest.mark.asyncio
+async def test_home_model_inside_prompt_box():
+    """Model line renders inside the prompt container (OpenCode-style box)."""
+    from textual.widgets import Static
+
+    app = OperatorConsole(_factory, env=ENV, start_home=True)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        box = app.screen.query_one("#home-prompt")
+        inp = app.screen.query_one("#home-input")
+        model = app.screen.query_one("#home-model", Static)
+        for region in (inp.region, model.region):
+            assert box.region.x <= region.x
+            assert box.region.y <= region.y
+            assert region.x + region.width <= box.region.x + box.region.width
+            assert region.y + region.height <= box.region.y + box.region.height
+
+
 def _logo_plain_text(app) -> str:
     from textual.widgets import Static
     widget = app.screen.query_one(".logo", Static)
@@ -161,11 +179,11 @@ def test_wordmark_text_is_pixel_block_two_tone():
     text = wordmark_text()
     plain = str(text)
     lines = plain.split("\n")
-    assert len(lines) == 3
+    assert len(lines) == 5
     assert len({len(line) for line in lines}) == 1  # uniform width -> centers as one block
     assert "█" in plain
     styles = {span.style for span in text.spans}
-    assert "grey50" in styles and "white" in styles
+    assert "#9e9e9e" in styles and "white" in styles
 
 
 @pytest.mark.asyncio
