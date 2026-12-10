@@ -167,6 +167,27 @@ async def test_home_model_inside_prompt_box():
             assert region.y + region.height <= box.region.y + box.region.height
 
 
+@pytest.mark.asyncio
+async def test_home_prompt_box_does_not_stretch_to_terminal_height():
+    """#home-prompt height:auto — box hugs content even on tall terminals."""
+    app = OperatorConsole(_factory, env=ENV, start_home=True)
+    async with app.run_test(size=(120, 80)) as pilot:
+        await pilot.pause()
+        box = app.screen.query_one("#home-prompt")
+        assert box.region.height <= 8
+
+
+def test_wordmark_g_is_capital_style():
+    """G must read as capital G (open right side + mid bar), no descender hook."""
+    from console.widgets.home import FONT
+
+    g = FONT["g"]
+    assert g[2] == "█   "       # open middle-right (no right stem)
+    assert g[3] == "█ ██"       # mid bar joining right stem
+    assert g[4] == " ██ "       # bottom curve, open at bottom-right
+    assert all(len(row) == 4 for row in g)
+
+
 def _logo_plain_text(app) -> str:
     from textual.widgets import Static
     widget = app.screen.query_one(".logo", Static)

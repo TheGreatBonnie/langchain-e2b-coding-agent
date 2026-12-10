@@ -22,5 +22,5 @@ HomeScreen { align: center middle; }
 #home { width: 80; max-width: 95%; height: auto; padding: 1 2; }
 #home .logo { text-align: center; text-style: bold; color: $accent; margin-bottom: 1; }
 #home .muted { color: $text-muted; }
-#home-prompt { background: $surface; border-left: tall $accent; padding: 1 1; margin-bottom: 1; }
+#home-prompt { background: $surface; border-left: tall $accent; padding: 1 1; margin-bottom: 1; height: auto; }
 #home-input { border: none; background: transparent; padding: 0; margin: 0; }
