@@ -358,6 +358,16 @@ async def test_input_in_prompt_box_no_focus_border_with_bottom_margin():
 
 
 @pytest.mark.asyncio
+async def test_prompt_box_hugs_content_not_half_the_column():
+    """#prompt-box height:auto — box must not stretch with terminal height."""
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    async with app.run_test(size=(120, 80)) as pilot:
+        await pilot.pause()
+        box = app.query_one("#prompt-box")
+        assert box.region.height <= 8
+
+
+@pytest.mark.asyncio
 async def test_stream_strip_flows_after_history_not_pinned_bottom():
     """Stream strip sits directly after the last history line (transcript
     flow), not pinned to the pane bottom by a 1fr history log."""

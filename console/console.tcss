@@ -26,7 +26,7 @@ HomeScreen { align: center middle; }
 #home .muted { color: $text-muted; }
 #home-prompt { background: $surface; border-left: tall $accent; padding: 1 1; margin-bottom: 1; height: auto; }
 #home-input { border: none; background: transparent; padding: 0; margin: 0; }
-#prompt-box { background: $surface; border-left: tall $primary; padding: 1 1; margin: 0 1 1 1; }
+#prompt-box { background: $surface; border-left: tall $primary; padding: 1 1; margin: 0 1 1 1; height: auto; }
 #input { border: none; background: transparent; padding: 0; margin: 0; }
 #prompt-model { color: $text-muted; }
 #project-select { padding: 1 2; background: $surface; border: thick $accent; width: 60; max-width: 95%; height: auto; }
