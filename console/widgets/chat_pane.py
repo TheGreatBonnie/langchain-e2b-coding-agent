@@ -1,26 +1,88 @@
-from textual.widgets import RichLog
+"""Chat pane: settled history (RichLog) + live streaming area (Static).
+
+The welcome card is cleared on the first run/message so it does not scroll
+above every response forever. MessageDelta chunks render into the streaming
+area; the completed Message finalizes the buffered text into history once.
+"""
+from __future__ import annotations
+
+from textual.app import ComposeResult
+from textual.containers import Vertical
+from textual.widgets import RichLog, Static
 from rich.markdown import Markdown
 from rich.text import Text
-from console.events import AgentEvent, Message
+
+from console.events import AgentEvent, Message, MessageDelta
 from console.widgets.welcome import welcome_text
 
 
-class ChatPane(RichLog):
+class ChatPane(Vertical):
+    """Two-region chat: append-only history plus a live-stream strip."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._welcomed = False
+        self._stream_id: str | None = None
+        self._stream_text = ""
+
+    def compose(self) -> ComposeResult:
+        yield RichLog(id="chat-log")
+        yield Static("", id="chat-stream")
+
+    def _log(self) -> RichLog:
+        return self.query_one("#chat-log", RichLog)
+
+    def _stream(self) -> Static:
+        return self.query_one("#chat-stream", Static)
+
+    def _reset_stream(self) -> None:
+        self._stream_id = None
+        self._stream_text = ""
+        if self.is_mounted:
+            self._stream().update("")
+
+    def clear_welcome(self) -> None:
+        """Discard the welcome card exactly once (first run/message)."""
+        if self._welcomed:
+            self._log().clear()
+            self._welcomed = False
+
     def show_welcome(self, data: dict) -> None:
-        self.clear()
+        self._reset_stream()
+        log = self._log()
+        log.clear()
         if "checks" in data:
-            self.write(welcome_text(data["checks"], data.get("examples", [])))
-            return
-        self.write(Markdown("# 👋 Welcome\n\nConnect a sandbox, then describe a task below."))
-        for task in data.get("examples", []):
-            self.write(f" • {task}")
+            log.write(welcome_text(data["checks"], data.get("examples", [])))
+        else:
+            log.write(Markdown("# 👋 Welcome\n\nConnect a sandbox, then describe a task below."))
+            for task in data.get("examples", []):
+                log.write(f" • {task}")
+        self._welcomed = True
 
     def add_event(self, event: AgentEvent) -> None:
         if isinstance(event, Message):
-            self.write(Markdown(event.text))
+            self.clear_welcome()
+            if self._stream_text:
+                # Finalize the streamed buffer exactly once; the completed
+                # Message text is the same content, already rendered live.
+                self._log().write(Markdown(self._stream_text))
+                self._reset_stream()
+            else:
+                self._log().write(Markdown(event.text))
+
+    def add_delta(self, event: MessageDelta) -> None:
+        self.clear_welcome()
+        if self._stream_id is not None and self._stream_id != event.id and self._stream_text:
+            self._log().write(Markdown(self._stream_text))
+            self._stream_text = ""
+        self._stream_id = event.id
+        self._stream_text += event.text
+        if self.is_mounted:
+            self._stream().update(Markdown(self._stream_text))
 
     def write_catalog(self, lines: list[str]) -> None:
-        self.write(Text("Available models", style="bold cyan"))
+        log = self._log()
+        log.write(Text("Available models", style="bold cyan"))
         for line in lines:
-            self.write(Text(line))
-        self.write("")
+            log.write(Text(line))
+        log.write("")

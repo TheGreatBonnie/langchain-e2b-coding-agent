@@ -30,6 +30,14 @@ class AgentStarted(AgentEvent):
 class Message(AgentEvent):
     role: str
     text: str
+    id: str | None = None
+
+
+@dataclass(frozen=True)
+class MessageDelta(AgentEvent):
+    """Incremental text chunk for an in-progress assistant message."""
+    id: str
+    text: str
 
 
 @dataclass(frozen=True)

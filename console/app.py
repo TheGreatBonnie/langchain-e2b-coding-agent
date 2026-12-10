@@ -12,7 +12,7 @@ from console import commands
 from console.controller import AgentController
 from console.events import (
     AgentError, AgentEvent, AgentStarted, AgentStatus, ApprovalRequested,
-    DiffProduced, Message, PlanUpdated, ToolCallResult, ToolCallStarted,
+    DiffProduced, Message, MessageDelta, PlanUpdated, ToolCallResult, ToolCallStarted,
 )
 from console.models import (
     DEFAULT_ALIAS, ModelSelection, UnknownModelError, discover, region_of, resolve,
@@ -125,7 +125,10 @@ class OperatorConsole(App):
         chat = self.query_one(ChatPane)
         if isinstance(event, Message):
             chat.add_event(event)
+        elif isinstance(event, MessageDelta):
+            chat.add_delta(event)
         elif isinstance(event, AgentStarted):
+            chat.clear_welcome()
             if event.sandbox_id:
                 self.sandbox_id = event.sandbox_id
         elif isinstance(event, PlanUpdated):

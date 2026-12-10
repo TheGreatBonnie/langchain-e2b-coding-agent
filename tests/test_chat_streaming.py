@@ -1,0 +1,117 @@
+# tests/test_chat_streaming.py
+"""Streaming chat: welcome clears on run start; token deltas render live."""
+import pytest
+from textual.widgets import RichLog, Static
+
+from console.app import OperatorConsole
+from console.events import AgentFinished, AgentStarted, AgentStatus, Message
+from console.runner import ScriptedRunner
+
+ENV = {
+    "E2B_API_KEY": "e", "NEBIUS_API_KEY": "k",
+    "NEBIUS_MODEL": "m", "NEBIUS_BASE_URL": "https://x/v1",
+}
+
+
+def history_text(app) -> str:
+    try:
+        log = app.query_one("#chat-log", RichLog)
+    except Exception:
+        from console.widgets.chat_pane import ChatPane
+        log = app.query_one(ChatPane)
+    return "\n".join(getattr(line, "text", "") or "" for line in log.lines)
+
+
+@pytest.mark.asyncio
+async def test_welcome_cleared_when_run_starts():
+    def factory(req):
+        task = req.task if hasattr(req, "task") else req
+        return ScriptedRunner([
+            AgentStarted("s", task, "m"),
+            Message("assistant", "hi there"),
+            AgentFinished("done"),
+        ])
+
+    app = OperatorConsole(factory, env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        assert "Welcome" in history_text(app)
+        app.query_one("#input").value = "hello"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        text = history_text(app)
+        assert "Welcome" not in text
+        assert "hi there" in text
+
+
+@pytest.mark.asyncio
+async def test_runner_emits_message_deltas_before_completion():
+    from langchain_core.messages import AIMessage, AIMessageChunk
+
+    from console.events import MessageDelta
+    from console.runner import RealRunner
+
+    class FakeGraph:
+        async def astream(self, _input, stream_mode=None, config=None):
+            yield ("messages", (AIMessageChunk(content="Hel", id="m1"), {}))
+            yield ("messages", (AIMessageChunk(content="lo", id="m1"), {}))
+            yield ("values", {"messages": [AIMessage(content="Hello", id="m1")]})
+
+    class FakeBackend:
+        async def aread(self, *a, **k): ...
+
+    runner = RealRunner(model="fake", sandbox=object(), backend=FakeBackend(),
+                        build_graph=False)
+    runner._graph = FakeGraph()
+    runner._task = "t"
+    events = [e async for e in runner.stream()]
+    deltas = [e for e in events if isinstance(e, MessageDelta)]
+    messages = [e for e in events if isinstance(e, Message)]
+    assert "".join(d.text for d in deltas) == "Hello"
+    assert messages and messages[-1].text == "Hello"
+    assert events.index(deltas[-1]) < events.index(messages[-1])
+
+
+def test_build_chat_model_enables_streaming():
+    from console.models import ModelSpec
+    from console.runner import build_chat_model
+
+    spec = ModelSpec(alias="deepseek-pro", model="m-1",
+                     base_url="https://api.tokenfactory.uk-south1.nebius.com/v1")
+    model = build_chat_model(spec, {"NEBIUS_API_KEY": "k"})
+    assert getattr(model, "streaming", False) is True
+
+
+@pytest.mark.asyncio
+async def test_streamed_message_finalizes_once_in_history():
+    from console.events import MessageDelta
+
+    class StreamRunner:
+        async def stream(self):
+            yield AgentStarted("s", "t", "m")
+            yield MessageDelta("m1", "Hel")
+            yield MessageDelta("m1", "lo")
+            yield Message("assistant", "Hello", id="m1")
+            yield AgentFinished("done")
+
+        async def resume(self, decision):
+            if False:
+                yield
+
+        async def cancel(self):
+            pass
+
+    app = OperatorConsole(lambda req: StreamRunner(), env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.query_one("#input").value = "hello"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        text = history_text(app)
+        assert text.count("Hello") == 1
+        assert "Welcome" not in text
+        stream_widget = app.query_one("#chat-stream", Static)
+        # Textual 8.2.8 Static stores content name-mangled; "" means cleared.
+        assert str(getattr(stream_widget, "_Static__content", "")) == ""
+        assert app.controller.status == AgentStatus.FINISHED

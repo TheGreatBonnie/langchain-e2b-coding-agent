@@ -1,5 +1,6 @@
 """Agent bridge: protocol, scripted replay runner, and real Deep Agents runner."""
 from __future__ import annotations
+import time
 from dataclasses import dataclass
 from typing import AsyncIterator, Protocol
 
@@ -9,7 +10,7 @@ from langgraph.types import Command
 from console.diff_backend import DiffTrackingBackend
 from console.events import (
     AgentError, AgentEvent, AgentFinished, AgentStarted, ApprovalRequested,
-    DiffProduced, Message, PlanUpdated, ToolCallResult, ToolCallStarted,
+    DiffProduced, Message, MessageDelta, PlanUpdated, ToolCallResult, ToolCallStarted,
 )
 from console.models import ModelSpec
 from console.render import preview, summarize_args
@@ -104,7 +105,7 @@ def _snapshot_to_events(snapshot: dict, seen_ids: set[str]) -> list[AgentEvent]:
         role = _field(msg, "type") or "ai"
         text = _content_text(_field(msg, "content"))
         if role in ("ai", "assistant") and text.strip():
-            events.append(Message(role="assistant", text=text))
+            events.append(Message(role="assistant", text=text, id=mid))
         tool_calls = _field(msg, "tool_calls") or []
         for tc in tool_calls:
             name = _field(tc, "name", "unknown") or "unknown"
@@ -155,6 +156,9 @@ class RealRunner(SessionRunner):
         self._config = {"configurable": {"thread_id": session_id}}
         self._seen: set[str] = set()
         self._pending_count = 1
+        self._streamed_ids: set[str] = set()
+        self._pending_delta: dict[str, str] = {}
+        self._last_delta_emit: dict[str, float] = {}
         self._diff_queue: list[AgentEvent] = []
         self.backend = DiffTrackingBackend(backend, self._handle_diff)
         self._graph = None
@@ -172,29 +176,69 @@ class RealRunner(SessionRunner):
         out, self._diff_queue[:] = list(self._diff_queue), []
         return out
 
+    def _flush_delta(self, mid: str, *, force: bool = False) -> MessageDelta | None:
+        buf = self._pending_delta.get(mid, "")
+        if not buf:
+            return None
+        now = time.monotonic()
+        if not force and len(buf) < 40 and now - self._last_delta_emit.get(mid, 0.0) < 0.1:
+            return None
+        self._pending_delta[mid] = ""
+        self._last_delta_emit[mid] = now
+        return MessageDelta(id=mid, text=buf)
+
+    def _delta_for_chunk(self, chunk) -> list[MessageDelta]:
+        text = _content_text(getattr(chunk, "content", ""))
+        if not text:
+            return []
+        mid = getattr(chunk, "id", None) or "__stream__"
+        self._streamed_ids.add(mid)
+        self._pending_delta[mid] = self._pending_delta.get(mid, "") + text
+        flushed = self._flush_delta(mid)
+        return [flushed] if flushed else []
+
+    async def _pump(self, graph_input) -> AsyncIterator[AgentEvent]:
+        """Pump graph output: values snapshots (structure) + message chunks
+        (token deltas). Fake graphs yielding bare snapshots are treated as
+        values mode for backward compatibility."""
+        if self._cancelled:
+            return
+        async for item in self._graph.astream(
+                graph_input, stream_mode=["messages", "values"], config=self._config):
+            if self._cancelled:
+                return
+            if isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], str):
+                mode, payload = item
+            else:
+                mode, payload = "values", item
+            for e in self._drain_diffs():
+                yield e
+            if mode == "messages":
+                chunk = payload[0] if isinstance(payload, tuple) else payload
+                for delta in self._delta_for_chunk(chunk):
+                    yield delta
+                continue
+            interrupted = False
+            for e in _snapshot_to_events(payload, self._seen):
+                if isinstance(e, Message) and e.id and e.id in self._streamed_ids:
+                    flushed = self._flush_delta(e.id, force=True)
+                    if flushed:
+                        yield flushed
+                if isinstance(e, ApprovalRequested):
+                    self._pending_count = max(1, len(e.actions))
+                    interrupted = True
+                yield e
+            if interrupted:
+                return
+        if not self._cancelled:
+            yield AgentFinished(text="")
+
     async def stream(self) -> AsyncIterator[AgentEvent]:
         yield AgentStarted(session_id=self._session_id, task=self._task, model=str(self._model_name),
                            sandbox_id=getattr(self._sandbox, "sandbox_id", None))
         try:
-            if self._cancelled:
-                return
-            async for snapshot in self._graph.astream(
-                {"messages": [("user", self._task)]},
-                stream_mode="values", config=self._config):
-                if self._cancelled:
-                    return
-                interrupted = False
-                for e in self._drain_diffs():
-                    yield e
-                for e in _snapshot_to_events(snapshot, self._seen):
-                    if isinstance(e, ApprovalRequested):
-                        self._pending_count = max(1, len(e.actions))
-                        interrupted = True
-                    yield e
-                if interrupted:
-                    return
-            if not self._cancelled:
-                yield AgentFinished(text="")
+            async for e in self._pump({"messages": [("user", self._task)]}):
+                yield e
         except Exception as exc:  # noqa: BLE001
             yield AgentError(message=str(exc))
 
@@ -204,23 +248,10 @@ class RealRunner(SessionRunner):
         try:
             for d in self._drain_diffs():
                 yield d
-            async for snapshot in self._graph.astream(
-                _resume_command(decision.approve, decision.reason, count=getattr(self, "_pending_count", 1) or 1),
-                stream_mode="values", config=self._config):
-                if self._cancelled:
-                    return
-                interrupted = False
-                for e in self._drain_diffs():
-                    yield e
-                for e in _snapshot_to_events(snapshot, self._seen):
-                    if isinstance(e, ApprovalRequested):
-                        self._pending_count = max(1, len(e.actions))
-                        interrupted = True
-                    yield e
-                if interrupted:
-                    return
-            if not self._cancelled:
-                yield AgentFinished(text="")
+            async for e in self._pump(_resume_command(
+                    decision.approve, decision.reason,
+                    count=getattr(self, "_pending_count", 1) or 1)):
+                yield e
         except Exception as exc:  # noqa: BLE001
             yield AgentError(message=str(exc))
 
@@ -235,4 +266,5 @@ def build_chat_model(spec: ModelSpec, env):
     key = env.get(spec.api_key_env)
     if not key:
         raise ValueError(f"{spec.api_key_env} is not set; cannot use model '{spec.alias}'")
-    return ChatOpenAI(model=spec.model, base_url=spec.base_url, api_key=key, temperature=0)
+    return ChatOpenAI(model=spec.model, base_url=spec.base_url, api_key=key,
+                      temperature=0, streaming=True)
