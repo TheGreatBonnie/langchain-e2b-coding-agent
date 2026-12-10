@@ -8,7 +8,7 @@ from typing import AsyncIterator, Protocol
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
-from langchain_core.messages import AIMessageChunk
+from langchain_core.messages import AIMessageChunk, ToolMessage
 
 from console.diff_backend import DiffTrackingBackend
 from console.events import (
@@ -333,6 +333,15 @@ class RealRunner(SessionRunner):
                 # snapshot emits the single started event with full args
                 # (the early row only ever fed the deleted Tool Log pane).
                 chunk = payload[0] if isinstance(payload, tuple) else payload
+                if isinstance(chunk, ToolMessage) or getattr(chunk, "type", None) == "tool":
+                    # A ToolMessage may surface only as a messages-mode chunk
+                    # (e.g. gated resume segments): render it as a result,
+                    # never as text. Shared _seen dedups against the same
+                    # message arriving via updates/values.
+                    async for e in self._emit_all(
+                            _messages_to_events([chunk], self._seen, self._tool_names)):
+                        yield e
+                    continue
                 for delta in self._delta_for_chunk(chunk, ns):
                     yield delta
                 continue
@@ -340,11 +349,27 @@ class RealRunner(SessionRunner):
                 upd_events: list[AgentEvent] = []
                 if isinstance(payload, dict):
                     for _node, upd in payload.items():
+                        # Node updates arrive as {"messages": [...]} dicts,
+                        # bare message lists, or Command-like objects with an
+                        # "update" dict — accept every shape a resume segment
+                        # (gated tools) may produce.
+                        upd_msgs: list = []
+                        upd_todos = None
                         if isinstance(upd, dict):
+                            upd_msgs = upd.get("messages") or []
+                            upd_todos = upd.get("todos")
+                        elif isinstance(upd, (list, tuple)):
+                            upd_msgs = list(upd)
+                        else:
+                            inner = getattr(upd, "update", None)
+                            if isinstance(inner, dict):
+                                upd_msgs = inner.get("messages") or []
+                                upd_todos = inner.get("todos")
+                        if upd_msgs:
                             upd_events.extend(_messages_to_events(
-                                upd.get("messages") or [], self._seen, self._tool_names))
-                            if upd.get("todos"):
-                                upd_events.append(PlanUpdated(todos=list(upd["todos"])))
+                                upd_msgs, self._seen, self._tool_names))
+                        if upd_todos:
+                            upd_events.append(PlanUpdated(todos=list(upd_todos)))
                 async for e in self._emit_all(upd_events):
                     yield e
                 continue
@@ -361,14 +386,35 @@ class RealRunner(SessionRunner):
                 tool_error_count=self._tool_error_count,
                 last_error=self._last_tool_error)
 
-    async def stream(self) -> AsyncIterator[AgentEvent]:
+    def _begin_turn(self) -> None:
+        """Reset per-turn counters/flags (session state — seen ids, tool
+        names, checkpointer — intentionally persists across turns)."""
+        self._cancelled = False
+        self._tool_error_count = 0
+        self._last_tool_error = ""
+        self._saw_text = False
+
+    async def _run_turn(self, graph_input) -> AsyncIterator[AgentEvent]:
         yield AgentStarted(session_id=self._session_id, task=self._task, model=str(self._model_name),
                            sandbox_id=getattr(self._sandbox, "sandbox_id", None))
         try:
-            async for e in self._pump({"messages": [("user", self._task)]}):
+            async for e in self._pump(graph_input):
                 yield e
         except Exception as exc:  # noqa: BLE001
             yield AgentError(message=str(exc), kind=_error_kind(exc), stage="stream")
+
+    async def stream(self) -> AsyncIterator[AgentEvent]:
+        self._begin_turn()
+        async for e in self._run_turn({"messages": [("user", self._task)]}):
+            yield e
+
+    async def continue_with(self, task: str) -> AsyncIterator[AgentEvent]:
+        """Send a follow-up user message on the SAME graph/checkpointer
+        thread, so session context (and backend caches) carry over."""
+        self._begin_turn()
+        self._task = task
+        async for e in self._run_turn({"messages": [("user", task)]}):
+            yield e
 
     async def resume(self, decision: ApprovalDecision) -> AsyncIterator[AgentEvent]:
         if self._cancelled:

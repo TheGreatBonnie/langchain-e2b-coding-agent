@@ -222,7 +222,10 @@ class ChatPane(VerticalScroll):
             if last_error:
                 err += f" · last: {last_error[:120]}"
         if total and done < total:
-            text = Text(f"⚠ Finished · plan {done}/{total} incomplete{dur}{err}", style="yellow")
+            base = f"⚠ Finished · plan {done}/{total} incomplete"
+            if reason == "stopped_no_message":
+                base += " · stopped without a final message"
+            text = Text(f"{base}{dur}{err}", style="yellow")
         elif reason == "stopped_no_message":
             text = Text(f"⚠ Finished · stopped without a final message{dur}{err}", style="yellow")
         else:

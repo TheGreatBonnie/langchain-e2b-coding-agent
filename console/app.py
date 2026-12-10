@@ -413,6 +413,8 @@ class OperatorConsole(App):
 
     def _apply_model(self, alias: str) -> None:
         self.selection.set(alias)
+        # Cached session runner carries the old model: rebuild next run.
+        self.controller.invalidate_runner()
         live = self.controller.status in (AgentStatus.RUNNING, AgentStatus.AWAITING_APPROVAL)
         self.notify(f"model → {alias}{' (next run)' if live else ''}")
         if self._main_setup_done:

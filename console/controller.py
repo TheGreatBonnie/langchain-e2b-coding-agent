@@ -60,6 +60,11 @@ class AgentController:
             self.status = AgentStatus.ERROR
             self.last_error = event.message
 
+    def invalidate_runner(self) -> None:
+        """Drop the cached runner so the next start rebuilds (e.g. after a
+        model change, which must apply to the next run)."""
+        self._runner = None
+
     async def _build_runner(self, task: str, progress_queue=None) -> SessionRunner:
         """Build a runner without blocking the event loop.
 
@@ -103,13 +108,21 @@ class AgentController:
         self.status = AgentStatus.RUNNING
         try:
             yield UserMessage(text=task)
-            _box: list = []
-            async for _p in self._build_with_progress(task, _box):
-                yield _p
-            self._runner = _box[0]
-            async for event in self._runner.stream():
-                self._apply(event)
-                yield event
+            if self._runner is not None and hasattr(self._runner, "continue_with"):
+                # Same session: follow-ups ("continue", refinements) continue
+                # the existing graph/checkpointer instead of starting a
+                # context-free agent in the same sandbox.
+                async for event in self._runner.continue_with(task):
+                    self._apply(event)
+                    yield event
+            else:
+                _box: list = []
+                async for _p in self._build_with_progress(task, _box):
+                    yield _p
+                self._runner = _box[0]
+                async for event in self._runner.stream():
+                    self._apply(event)
+                    yield event
         except Exception as exc:  # noqa: BLE001 - factory/stream failures must surface as events
             error = _to_agent_error(exc)
             self._apply(error)

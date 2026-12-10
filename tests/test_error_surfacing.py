@@ -235,3 +235,220 @@ async def test_setup_failure_is_stage_tagged_and_sets_error_status():
         assert "tar exited 2" in text
         assert app.controller.status == AgentStatus.ERROR
         assert app.controller.last_error == "tar exited 2: corrupt archive"
+
+
+# --- (i) gated-tool results must survive every resume segment shape ---------
+
+_AI_WRITE = {"id": "m1", "type": "ai", "content": "", "tool_calls": [
+    {"id": "c1", "name": "write_file", "args": {"file_path": "/x.py", "content": "y"}}]}
+_TOOL_WRITE = {"id": "t1", "type": "tool", "tool_call_id": "c1", "name": "write_file",
+               "content": "Updated file /x.py", "status": "success"}
+
+
+def _gated_runner(resume_items):
+    from console.runner import RealRunner
+
+    class FakeBackend:
+        async def aread(self, *a, **k): ...
+
+    class FakeGraph:
+        def __init__(self): self.calls = 0
+        async def astream(self, _input, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                yield {"type": "values", "ns": [], "data": {"messages": [_AI_WRITE],
+                       "__interrupt__": [{"id": "i1", "value": {
+                           "action_requests": [{"name": "write_file"}],
+                           "review_configs": []}}]}}
+            else:
+                for item in resume_items:
+                    yield item
+
+    runner = RealRunner(model="fake", sandbox=object(), backend=FakeBackend(),
+                        build_graph=False)
+    runner._graph = FakeGraph()
+    runner._task = "t"
+    return runner
+
+
+async def _stream_and_approve(runner):
+    from console.runner import ApprovalDecision
+
+    first = [e async for e in runner.stream()]
+    assert any(type(e).__name__ == "ApprovalRequested" for e in first)
+    rest = [e async for e in runner.resume(ApprovalDecision(True))]
+    return first + rest
+
+
+@pytest.mark.asyncio
+async def test_resume_list_shaped_updates_result_not_lost():
+    """Updates payload whose node value is a bare message list (no values
+    snapshot after) must still surface the gated tool's result."""
+    runner = _gated_runner([
+        {"type": "updates", "ns": [], "data": {"tools": [_TOOL_WRITE]}},
+    ])
+    events = await _stream_and_approve(runner)
+    results = [e for e in events if isinstance(e, ToolCallResult)]
+    assert len(results) == 1
+    assert results[0].name == "write_file" and results[0].ok is True
+
+
+@pytest.mark.asyncio
+async def test_resume_messages_mode_toolmessage_becomes_result():
+    """A ToolMessage arriving only as a messages-mode chunk renders as a
+    ToolCallResult (never as a text delta)."""
+    from langchain_core.messages import ToolMessage as TM
+
+    runner = _gated_runner([
+        {"type": "messages", "ns": [], "data": (
+            TM(content="Updated file /x.py", name="write_file",
+               tool_call_id="c1", id="t1", status="success"), {})},
+    ])
+    events = await _stream_and_approve(runner)
+    from console.events import MessageDelta
+    results = [e for e in events if isinstance(e, ToolCallResult)]
+    assert len(results) == 1 and results[0].name == "write_file"
+    assert all("Updated file" not in getattr(e, "text", "") for e in events
+               if isinstance(e, MessageDelta))
+
+
+@pytest.mark.asyncio
+async def test_resume_result_emitted_exactly_once_across_modes():
+    """Same ToolMessage in messages + updates + values yields one result."""
+    from langchain_core.messages import ToolMessage as TM
+
+    runner = _gated_runner([
+        {"type": "messages", "ns": [], "data": (
+            TM(content="Updated file /x.py", name="write_file",
+               tool_call_id="c1", id="t1", status="success"), {})},
+        {"type": "updates", "ns": [], "data": {"tools": {"messages": [_TOOL_WRITE]}}},
+        {"type": "values", "ns": [], "data": {"messages": [_AI_WRITE, _TOOL_WRITE]}},
+    ])
+    events = await _stream_and_approve(runner)
+    results = [e for e in events if isinstance(e, ToolCallResult)]
+    assert len(results) == 1
+
+
+# --- (ii) finish reason visible even when the plan is incomplete ------------
+
+@pytest.mark.asyncio
+async def test_finished_summary_shows_reason_when_plan_incomplete():
+    from console.app import OperatorConsole
+
+    factory = _factory_with([
+        PlanUpdated([{"content": "step one", "status": "pending"}]),
+        ToolCallResult("c1", False, output_tail="disk full",
+                       name="write_file", error="disk full"),
+        AgentFinished("", reason="stopped_no_message"),
+    ])
+    app = OperatorConsole(factory, env=ENV)
+    async with app.run_test(size=(130, 40)) as pilot:
+        app.query_one("#input").value = "write it"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        text = history_text(app)
+        collapsed = " ".join(text.split())  # RichLog wraps long lines
+        assert "incomplete" in collapsed
+        assert "stopped without a final message" in collapsed
+        assert "1 tool error" in collapsed
+
+
+# --- (iii) one runner/checkpointer per session: follow-ups continue ---------
+
+class _ContinuableRunner:
+    def __init__(self):
+        self.continued: list[str] = []
+        self.streamed = 0
+
+    async def stream(self):
+        self.streamed += 1
+        yield AgentStarted("s", "t", "m")
+        yield Message("assistant", "first reply")
+        yield AgentFinished("done")
+
+    async def continue_with(self, task):
+        self.continued.append(task)
+        yield AgentStarted("s", task, "m")
+        yield Message("assistant", "second reply")
+        yield AgentFinished("done")
+
+    async def resume(self, decision):
+        if False:
+            yield
+
+    async def cancel(self):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_controller_reuses_runner_until_invalidated():
+    from console.controller import AgentController
+
+    builds = []
+    runner = _ContinuableRunner()
+
+    def factory(task):
+        builds.append(task)
+        return runner
+
+    ctrl = AgentController(factory)
+    _ = [e async for e in ctrl.start("first task")]
+    _ = [e async for e in ctrl.start("continue")]
+    assert builds == ["first task"]          # factory ran once
+    assert runner.continued == ["continue"]  # same session continued
+    ctrl.invalidate_runner()
+    _ = [e async for e in ctrl.start("third task")]
+    assert builds == ["first task", "third task"]
+
+
+@pytest.mark.asyncio
+async def test_real_runner_continue_with_same_graph_and_thread():
+    from console.runner import RealRunner
+
+    class FakeBackend:
+        async def aread(self, *a, **k): ...
+
+    class FakeGraph:
+        def __init__(self): self.inputs = []
+        async def astream(self, _input, **kwargs):
+            self.inputs.append(_input)
+            yield {"messages": [{"id": f"m{len(self.inputs)}", "type": "ai",
+                                 "content": "ok"}]}
+
+    runner = RealRunner(model="fake", sandbox=object(), backend=FakeBackend(),
+                        build_graph=False)
+    graph = FakeGraph()
+    runner._graph = graph
+    runner._task = "first"
+    _ = [e async for e in runner.stream()]
+    _ = [e async for e in runner.continue_with("second")]
+    assert graph.inputs[0] == {"messages": [("user", "first")]}
+    assert graph.inputs[1] == {"messages": [("user", "second")]}
+    assert runner._config["configurable"]["thread_id"] == "session"
+
+
+@pytest.mark.asyncio
+async def test_followup_submit_continues_same_runner_in_ui():
+    from console.app import OperatorConsole
+
+    builds = []
+    runner = _ContinuableRunner()
+
+    def factory(task):
+        builds.append(task)
+        return runner
+
+    app = OperatorConsole(factory, env=ENV)
+    async with app.run_test(size=(130, 40)) as pilot:
+        app.query_one("#input").value = "hello agent"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        app.query_one("#input").value = "continue"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        text = history_text(app)
+        assert "first reply" in text and "second reply" in text
+        assert builds == ["hello agent"]
