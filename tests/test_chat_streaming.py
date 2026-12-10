@@ -529,6 +529,104 @@ async def test_chat_log_wraps_instead_of_horizontal_overflow():
 
 
 @pytest.mark.asyncio
+async def test_tool_call_line_in_chat_and_read_results_silent():
+    """Started lines render in chat (headless parity); read/grep results
+    don't dump raw content tails."""
+    from console.events import ToolCallResult, ToolCallStarted
+
+    def factory(req):
+        t = req.task if hasattr(req, "task") else req
+        return ScriptedRunner([
+            AgentStarted("s", t, "m"),
+            ToolCallStarted("c1", "read_file", "file_path=calc.py"),
+            ToolCallResult("c1", True, exit_code=None, output_tail="RAWFILECONTENT", name="read_file"),
+            ToolCallStarted("c2", "execute", "ls"),
+            ToolCallResult("c2", True, exit_code=0, output_tail="out1", name="execute"),
+            AgentFinished("done"),
+        ])
+
+    app = OperatorConsole(factory, env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.query_one("#input").value = "look at files"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        text = history_text(app)
+        assert "read_file" in text and "calc.py" in text
+        assert "RAWFILECONTENT" not in text
+        assert "| out1" in text
+
+
+@pytest.mark.asyncio
+async def test_finished_summary_and_error_line_persist_in_chat():
+    from console.events import AgentError, PlanUpdated
+
+    def factory(req):
+        t = req.task if hasattr(req, "task") else req
+        return ScriptedRunner([
+            AgentStarted("s", t, "m"),
+            PlanUpdated([{"content": "step one", "status": "pending"},
+                         {"content": "step two", "status": "pending"}]),
+            AgentFinished(""),
+        ])
+
+    app = OperatorConsole(factory, env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.query_one("#input").value = "do the thing"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        text = history_text(app)
+        assert "Finished" in text
+        assert "incomplete" in text
+
+    def err_factory(req):
+        t = req.task if hasattr(req, "task") else req
+        return ScriptedRunner([AgentStarted("s", t, "m"), AgentError(message="boom happened")])
+
+    app2 = OperatorConsole(err_factory, env=ENV)
+    async with app2.run_test(size=(120, 40)) as pilot:
+        app2.query_one("#input").value = "boom please"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        assert "boom happened" in history_text(app2)
+
+
+@pytest.mark.asyncio
+async def test_status_bar_shows_running_duration():
+    import asyncio as _asyncio
+
+    from console.widgets.status_bar import StatusBar
+
+    gate = _asyncio.Event()
+
+    class GateRunner:
+        async def stream(self):
+            yield AgentStarted("s", "t", "m")
+            await gate.wait()
+            yield AgentFinished("done")
+
+        async def resume(self, decision):
+            if False:
+                yield
+
+        async def cancel(self):
+            pass
+
+    app = OperatorConsole(lambda req: GateRunner(), env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.query_one("#input").value = "hello"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        bar = app.query_one(StatusBar)
+        text = str(getattr(bar, "_Static__content", "") or "")
+        assert "running" in text and "0s" in text
+        gate.set()
+
+
+@pytest.mark.asyncio
 async def test_long_user_prompt_wraps_instead_of_truncating():
     """Long single-line queries wrap inside the block (tail stays visible)."""
     def factory(req):

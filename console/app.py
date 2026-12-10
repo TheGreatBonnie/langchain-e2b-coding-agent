@@ -1,4 +1,5 @@
 from __future__ import annotations
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Callable
@@ -139,6 +140,8 @@ class OperatorConsole(App):
         self._pending_home_task: str | None = None
         self._main_setup_done = False
         self._last_plan_key: str | None = None
+        self._run_started_at: float | None = None
+        self._status_timer = None
         self._main_screen = ConsoleScreen()
         self._home_screen = HomeScreen(self.preflight_checks, self.current_alias, EXAMPLES,
                                        project_name=self.project_selection.name)
@@ -223,14 +226,22 @@ class OperatorConsole(App):
                 self.notify("Already running", severity="warning")
                 return
             self.controller._apply(event)
+            try:
+                self.query_one(ChatPane).add_error_line(event.message)
+            except Exception:  # noqa: BLE001 - main screen may be unmounted
+                pass
             self.notify(event.message, severity="error")
             self._refresh_status()
+            self._stop_status_timer()
+            self._run_started_at = None
             return
         self.controller._apply(event)
         chat = self.query_one(ChatPane)
         if isinstance(event, UserMessage):
             chat.add_user_message(event.text)
             chat.set_activity("Thinking…")
+            self._run_started_at = time.monotonic()
+            self._start_status_timer()
         elif isinstance(event, ProgressMessage):
             chat.add_progress(event.text)
         elif isinstance(event, Message):
@@ -256,17 +267,25 @@ class OperatorConsole(App):
                 )
                 chat.set_activity(f"Planning: {active[:40]}…" if active else "Thinking…")
         elif isinstance(event, ToolCallStarted):
+            chat.add_tool_started(event)
             chat.set_activity(f"Running {event.name}…")
         elif isinstance(event, ToolCallResult):
             chat.add_tool_result(event)
             chat.set_activity("Thinking…")
         elif isinstance(event, AgentFinished):
+            _done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
+            _dur = (time.monotonic() - self._run_started_at) if self._run_started_at else None
+            chat.add_finished_summary(_done, len(self.controller.todos), _dur)
             chat.set_activity(None)
         elif isinstance(event, DiffProduced):
             self.query_one(DiffPane).add_diff(event)
         done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
         self.query_one(StatusBar).update_status(
-            self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos))
+            self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos),
+            elapsed_s=(time.monotonic() - self._run_started_at) if self._run_started_at else None)
+        if isinstance(event, AgentFinished):
+            self._stop_status_timer()
+            self._run_started_at = None
 
     async def _pump_stream(self, stream) -> None:
         async for event in stream:
@@ -325,10 +344,25 @@ class OperatorConsole(App):
     def action_cancel_run(self) -> None:
         self._do_cancel()
 
+    def _start_status_timer(self) -> None:
+        if self._status_timer is None:
+            self._status_timer = self.set_interval(1.0, self._tick_status)
+
+    def _stop_status_timer(self) -> None:
+        if self._status_timer is not None:
+            self._status_timer.stop()
+            self._status_timer = None
+
+    def _tick_status(self) -> None:
+        if self._run_started_at and self.controller.status in (
+                AgentStatus.RUNNING, AgentStatus.AWAITING_APPROVAL):
+            self._refresh_status()
+
     def _refresh_status(self) -> None:
         done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
         self.query_one(StatusBar).update_status(
-            self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos))
+            self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos),
+            elapsed_s=(time.monotonic() - self._run_started_at) if self._run_started_at else None)
         try:
             self.query_one("#prompt-model", Static).update(f"console · {self.current_alias}")
         except Exception:  # noqa: BLE001 - main screen may be unmounted (home active)

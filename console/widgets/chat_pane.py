@@ -15,7 +15,7 @@ from rich.markdown import Markdown
 from rich.text import Text
 
 from console.events import AgentEvent, Message, MessageDelta, ToolCallResult
-from console.render import TODO_STATUS_COLORS, TODO_STATUS_ICONS
+from console.render import TODO_STATUS_COLORS, TODO_STATUS_ICONS, TOOL_ICONS
 from console.widgets.welcome import welcome_text
 
 
@@ -198,6 +198,30 @@ class ChatPane(VerticalScroll):
             log.write(line)
         self._scroll_bottom()
 
+    def add_tool_started(self, event) -> None:
+        """One-liner at call time (mirrors AgentDisplay._render_tool_calls)."""
+        self.clear_welcome()
+        icon = TOOL_ICONS.get(event.name, "⚙️")
+        line = Text()
+        line.append(f"{icon} {event.name}", style="dim")
+        if event.args_preview:
+            line.append(f" {event.args_preview}", style="dim")
+        self._log().write(line)
+        self._scroll_bottom()
+
+    def add_finished_summary(self, done: int, total: int, duration_s: float | None) -> None:
+        dur = f" ({duration_s:.0f}s)" if duration_s is not None else ""
+        if total and done < total:
+            text = Text(f"⚠ Finished · plan {done}/{total} incomplete{dur}", style="yellow")
+        else:
+            text = Text(f"✓ Finished{dur}", style="green")
+        self._log().write(text)
+        self._scroll_bottom()
+
+    def add_error_line(self, message: str) -> None:
+        self._log().write(Text(f"✗ {message}", style="red"))
+        self._scroll_bottom()
+
     def add_tool_result(self, event: ToolCallResult) -> None:
         """Structured rendering by tool name (mirrors AgentDisplay panels)."""
         self.clear_welcome()
@@ -224,6 +248,8 @@ class ChatPane(VerticalScroll):
                 log.write(Text("✓ Search complete", style="green"))
         elif name == "task":
             log.write(Text("✓ Phase complete", style="green"))
+        elif name in ("ls", "read_file", "grep", "glob"):
+            pass  # call line already rendered at start; no content dump
         elif tail.strip():
             status = "ok" if event.ok else f"failed({event.exit_code})"
             log.write(Text(f"↳ {status}: {tail.strip()}", style="dim"))
