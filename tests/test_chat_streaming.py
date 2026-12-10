@@ -529,6 +529,29 @@ async def test_chat_log_wraps_instead_of_horizontal_overflow():
 
 
 @pytest.mark.asyncio
+async def test_long_user_prompt_wraps_instead_of_truncating():
+    """Long single-line queries wrap inside the block (tail stays visible)."""
+    def factory(req):
+        t = req.task if hasattr(req, "task") else req
+        return ScriptedRunner([
+            AgentStarted("s", t, "m"),
+            Message("assistant", "the answer"),
+            AgentFinished("done"),
+        ])
+
+    long_prompt = " ".join(f"w{i}" for i in range(60))
+    app = OperatorConsole(factory, env=ENV)
+    async with app.run_test(size=(100, 30)) as pilot:
+        app.query_one("#input").value = long_prompt
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        text = history_text(app)
+        assert "w59" in text
+        assert "w0" in text
+
+
+@pytest.mark.asyncio
 async def test_plan_pane_colored_leaves_with_status_words():
     from console.widgets.plan import PlanPane
 

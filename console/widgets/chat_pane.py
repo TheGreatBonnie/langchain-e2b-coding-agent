@@ -6,6 +6,8 @@ area; the completed Message finalizes the buffered text into history once.
 """
 from __future__ import annotations
 
+import textwrap
+
 from textual.app import ComposeResult
 from textual.containers import VerticalScroll
 from textual.widgets import RichLog, Static
@@ -100,7 +102,8 @@ class ChatPane(VerticalScroll):
 
         self._log().write(block_line(""))
         for line in text.splitlines() or [text]:
-            self._log().write(block_line(line))
+            for chunk in textwrap.wrap(line, width=max(10, width - 6)) or [""]:
+                self._log().write(block_line(chunk))
         self._log().write(block_line(""))
         self._log().write(Text(" "))
         self._scroll_bottom()
