@@ -10,6 +10,18 @@ import tarfile
 from pathlib import Path
 
 
+class SandboxSetupError(Exception):
+    """Sandbox provisioning failed at a named stage (create/upload/...).
+
+    Carries the stage so the UI can say *where* setup failed instead of
+    surfacing a bare exception string."""
+
+    def __init__(self, stage: str, message: str):
+        super().__init__(message)
+        self.stage = stage
+        self.message = message
+
+
 def _tarball(entries: list[tuple[str, bytes]]) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
@@ -20,13 +32,19 @@ def _tarball(entries: list[tuple[str, bytes]]) -> bytes:
     return buf.getvalue()
 
 
-def _upload_tar(backend, sandbox, entries: list[tuple[str, bytes]], remote: str) -> None:
+def _upload_tar(backend, sandbox, entries: list[tuple[str, bytes]], remote: str,
+                stage: str = "upload") -> None:
     if not entries:
         return
     archive = f"{remote}/.coding-agent-upload.tar.gz"
-    backend.upload_files([(archive, _tarball(entries))])
-    sandbox.commands.run(
-        f"mkdir -p {remote} && tar -xzf {archive} -C {remote} && rm -f {archive}")
+    try:
+        backend.upload_files([(archive, _tarball(entries))])
+        sandbox.commands.run(
+            f"mkdir -p {remote} && tar -xzf {archive} -C {remote} && rm -f {archive}")
+    except SandboxSetupError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - tag the failing stage for the UI
+        raise SandboxSetupError(stage, str(exc)) from exc
 
 
 def upload_config(backend, sandbox, base: Path, remote: str = "/home/user") -> None:
@@ -39,11 +57,14 @@ def upload_config(backend, sandbox, base: Path, remote: str = "/home/user") -> N
         for f in sorted(skills.rglob("*")):
             if f.is_file():
                 entries.append((f.relative_to(base).as_posix(), f.read_bytes()))
-    _upload_tar(backend, sandbox, entries, remote)
+    _upload_tar(backend, sandbox, entries, remote, stage="upload_config")
 
 
 def upload_project(backend, sandbox, projects_dir: Path, remote: str = "/home/user/projects") -> None:
-    sandbox.commands.run(f"mkdir -p {remote}")
+    try:
+        sandbox.commands.run(f"mkdir -p {remote}")
+    except Exception as exc:  # noqa: BLE001
+        raise SandboxSetupError("upload_project", str(exc)) from exc
     if not projects_dir.exists():
         return
     skip = {".venv", ".git", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", "node_modules"}
@@ -55,4 +76,4 @@ def upload_project(backend, sandbox, projects_dir: Path, remote: str = "/home/us
         if any(p in skip or p.startswith(".") for p in rel.parts):
             continue
         entries.append((rel.as_posix(), f.read_bytes()))
-    _upload_tar(backend, sandbox, entries, remote)
+    _upload_tar(backend, sandbox, entries, remote, stage="upload_project")

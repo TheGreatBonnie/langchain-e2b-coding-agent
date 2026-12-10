@@ -30,6 +30,7 @@ class ChatPane(VerticalScroll):
     def __init__(self) -> None:
         super().__init__()
         self._welcomed = False
+        self._tool_error_counts: dict[str, int] = {}
         self._stream_id: str | None = None
         self._stream_text = ""
         self._activity: str | None = None
@@ -89,6 +90,7 @@ class ChatPane(VerticalScroll):
 
     def add_user_message(self, text: str) -> None:
         """Render the operator's query as a padded block (accent bar + fill)."""
+        self._tool_error_counts.clear()
         self.clear_welcome()
         self._ensure_blank_line(force=True)
         width = self._log().size.width or 80
@@ -209,12 +211,22 @@ class ChatPane(VerticalScroll):
         self._log().write(line)
         self._scroll_bottom()
 
-    def add_finished_summary(self, done: int, total: int, duration_s: float | None) -> None:
+    def add_finished_summary(self, done: int, total: int, duration_s: float | None,
+                             tool_error_count: int = 0, last_error: str = "",
+                             reason: str = "") -> None:
         dur = f" ({duration_s:.0f}s)" if duration_s is not None else ""
+        err = ""
+        if tool_error_count:
+            noun = "tool error" if tool_error_count == 1 else "tool errors"
+            err = f" · {tool_error_count} {noun}"
+            if last_error:
+                err += f" · last: {last_error[:120]}"
         if total and done < total:
-            text = Text(f"⚠ Finished · plan {done}/{total} incomplete{dur}", style="yellow")
+            text = Text(f"⚠ Finished · plan {done}/{total} incomplete{dur}{err}", style="yellow")
+        elif reason == "stopped_no_message":
+            text = Text(f"⚠ Finished · stopped without a final message{dur}{err}", style="yellow")
         else:
-            text = Text(f"✓ Finished{dur}", style="green")
+            text = Text(f"✓ Finished{dur}{err}", style="green")
         self._log().write(text)
         self._scroll_bottom()
 
@@ -228,6 +240,24 @@ class ChatPane(VerticalScroll):
         log = self._log()
         tail = event.output_tail or ""
         name = event.name or ""
+        if not event.ok:
+            # Failure first, for every tool: the agent recovers (or not) from
+            # the same error text; the transcript must never claim success.
+            detail = (getattr(event, "error", "") or "").strip() or tail.strip()
+            if not detail:
+                detail = f"exit code {event.exit_code}" if event.exit_code is not None else "failed"
+            lines = detail.splitlines()
+            label = name or "tool"
+            log.write(Text(f"✗ {label} failed: {lines[0][:160]}", style="red"))
+            for line in lines[1:20]:
+                log.write(Text(f"  {line[:160]}", style="dim"))
+            if len(lines) > 20:
+                log.write(Text(f"  ... ({len(lines) - 20} more lines)", style="dim"))
+            self._tool_error_counts[label] = self._tool_error_counts.get(label, 0) + 1
+            if self._tool_error_counts[label] == 3:
+                log.write(Text(f"⚠ {label} has failed 3 times this run", style="yellow"))
+            self._scroll_bottom()
+            return
         if name == "execute":
             lines = tail.strip().splitlines() if tail.strip() else []
             if not lines:

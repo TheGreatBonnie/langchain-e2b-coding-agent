@@ -6,10 +6,21 @@ from typing import AsyncIterator, Callable
 
 from console.events import (
     AgentError, AgentEvent, AgentFinished, AgentStatus, ApprovalRequested, PlanUpdated,
-    ProgressMessage, UserMessage,
+    ProgressMessage, ToolCallResult, UserMessage,
 )
 from console.progress import reset_progress_callback, set_progress_callback
-from console.runner import ApprovalDecision, SessionRunner
+from console.runner import ApprovalDecision, SessionRunner, _error_kind
+from console.sandbox import SandboxSetupError
+
+
+def _to_agent_error(exc: Exception, stage: str = "factory") -> AgentError:
+    """Map a raised exception to a classified AgentError.
+
+    SandboxSetupError keeps its provisioning stage (kind="setup"); anything
+    else is classified by exception type (sandbox/model/fatal)."""
+    if isinstance(exc, SandboxSetupError):
+        return AgentError(message=exc.message, kind="setup", stage=exc.stage)
+    return AgentError(message=str(exc), kind=_error_kind(exc), stage=stage)
 
 
 class AgentController:
@@ -20,6 +31,9 @@ class AgentController:
         self.original_task = ""
         self.instruction_history: list[str] = []
         self.last_error: str | None = None
+        self.tool_error_count = 0
+        self.last_tool_error = ""
+        self._counted_tool_errors: set[str] = set()
         self.last_brief: str | None = None
         self._runner: SessionRunner | None = None
 
@@ -28,6 +42,18 @@ class AgentController:
             self.status = AgentStatus.AWAITING_APPROVAL
         elif isinstance(event, PlanUpdated):
             self.todos = event.todos
+        elif isinstance(event, ToolCallResult):
+            if not event.ok:
+                # Recoverable: the agent sees the error itself and continues.
+                # _apply runs twice per event (controller stream + app), so
+                # count each failed tool call once, by id.
+                key = event.id or repr((event.name, event.error, event.output_tail))
+                if key not in self._counted_tool_errors:
+                    self._counted_tool_errors.add(key)
+                    self.tool_error_count += 1
+                lines = (event.error or event.output_tail).strip().splitlines()
+                first = lines[0][:120] if lines else ""
+                self.last_tool_error = f"{event.name or 'tool'}: {first}"
         elif isinstance(event, AgentFinished):
             self.status = AgentStatus.FINISHED
         elif isinstance(event, AgentError):
@@ -71,6 +97,9 @@ class AgentController:
             return
         self.original_task = task
         self.instruction_history.clear()
+        self.tool_error_count = 0
+        self.last_tool_error = ""
+        self._counted_tool_errors.clear()
         self.status = AgentStatus.RUNNING
         try:
             yield UserMessage(text=task)
@@ -82,7 +111,7 @@ class AgentController:
                 self._apply(event)
                 yield event
         except Exception as exc:  # noqa: BLE001 - factory/stream failures must surface as events
-            error = AgentError(message=str(exc))
+            error = _to_agent_error(exc)
             self._apply(error)
             yield error
 
@@ -96,7 +125,7 @@ class AgentController:
                 self._apply(event)
                 yield event
         except Exception as exc:  # noqa: BLE001
-            error = AgentError(message=str(exc))
+            error = _to_agent_error(exc)
             self._apply(error)
             yield error
 
@@ -114,6 +143,9 @@ class AgentController:
         self.instruction_history.append(instruction)
         self.last_brief = self._build_brief(instruction)
         brief = self.last_brief
+        self.tool_error_count = 0
+        self.last_tool_error = ""
+        self._counted_tool_errors.clear()
         self.status = AgentStatus.RUNNING
         try:
             yield UserMessage(text=instruction)
@@ -125,7 +157,7 @@ class AgentController:
                 self._apply(event)
                 yield event
         except Exception as exc:  # noqa: BLE001
-            error = AgentError(message=str(exc))
+            error = _to_agent_error(exc)
             self._apply(error)
             yield error
 

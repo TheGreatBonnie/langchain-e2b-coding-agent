@@ -67,6 +67,8 @@ class DiffTrackingBackend:
     async def awrite(self, file_path: str, content: str):
         old = self._cache.get(file_path, "")
         result = await self._inner.awrite(file_path, content)
+        if getattr(result, "error", None):  # failed write: no diff, no cache update
+            return result
         # Only emit + update cache after the inner operation succeeds.
         self._emit(file_path, old, content)
         self._cache[file_path] = content
@@ -79,6 +81,8 @@ class DiffTrackingBackend:
         else:
             new = old
         result = await self._inner.aedit(file_path, old_string, new_string, replace_all=replace_all)
+        if getattr(result, "error", None):  # failed edit: no diff, no cache update
+            return result
         # Only emit + update cache after the inner operation succeeds.
         self._emit(file_path, old, new)
         if isinstance(old, str):

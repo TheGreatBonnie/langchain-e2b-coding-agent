@@ -43,7 +43,7 @@ def _headless_tools_and_subagents(base, _importer=None, importer=None, import_mo
 def _default_sandbox_creator(project_selection=None):
     from e2b import Sandbox as E2BSandbox
     from langchain_e2b import E2BSandbox as E2BBackend
-    from console.sandbox import upload_config, upload_project
+    from console.sandbox import SandboxSetupError, upload_config, upload_project
 
     # Progress narration only for selected-project execution (scratch runs
     # stay silent apart from the Thinking indicator).
@@ -54,9 +54,15 @@ def _default_sandbox_creator(project_selection=None):
             emit_progress(msg)
 
     progress("Creating sandbox…")
-    sandbox = E2BSandbox.create(timeout=3600)
+    try:
+        sandbox = E2BSandbox.create(timeout=3600)
+    except Exception as exc:  # noqa: BLE001 - tag stage for UI surfacing
+        raise SandboxSetupError("create", str(exc)) from exc
     progress("Initializing sandbox backend…")
-    backend = E2BBackend(sandbox=sandbox, workdir=REMOTE_HOME)
+    try:
+        backend = E2BBackend(sandbox=sandbox, workdir=REMOTE_HOME)
+    except Exception as exc:  # noqa: BLE001
+        raise SandboxSetupError("backend_init", str(exc)) from exc
     base = Path(__file__).resolve().parent.parent
     progress("Uploading agent config (tarball)…")
     upload_config(backend, sandbox, base)
@@ -67,7 +73,10 @@ def _default_sandbox_creator(project_selection=None):
             upload_project(backend, sandbox, base / "projects" / project_selection.name,
                            remote=f"{REMOTE_HOME}/{project_selection.name}")
         else:
-            sandbox.commands.run(f"mkdir -p {REMOTE_HOME}")
+            try:
+                sandbox.commands.run(f"mkdir -p {REMOTE_HOME}")
+            except Exception as exc:  # noqa: BLE001
+                raise SandboxSetupError("upload_project", str(exc)) from exc
     else:
         upload_project(backend, sandbox, base / "projects")
     progress("Sandbox ready")

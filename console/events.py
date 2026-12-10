@@ -71,6 +71,7 @@ class ToolCallResult(AgentEvent):
     exit_code: int | None = None
     output_tail: str = ""
     name: str = ""
+    error: str = ""  # unflattened failure text (output_tail is a flat preview)
 
 
 @dataclass(frozen=True)
@@ -92,8 +93,17 @@ class ApprovalRequested(AgentEvent):
 class AgentFinished(AgentEvent):
     text: str = ""
     duration_s: float = 0.0
+    # Why the stream ended: "completed" (final text seen), "stopped_no_message"
+    # (generator exhausted with no assistant text), or "" (scripted/legacy).
+    reason: str = ""
+    tool_error_count: int = 0
+    last_error: str = ""
 
 
 @dataclass(frozen=True)
 class AgentError(AgentEvent):
     message: str = ""
+    # fatal | sandbox | model | setup — setup errors also carry the stage
+    # ("create", "upload_project", ...) where the failure happened.
+    kind: str = "fatal"
+    stage: str = ""

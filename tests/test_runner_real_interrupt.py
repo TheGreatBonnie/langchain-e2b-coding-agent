@@ -307,9 +307,11 @@ async def test_runner_streams_v2_messages_with_subgraphs():
 
 
 @pytest.mark.asyncio
-async def test_runner_emits_tool_call_early_from_tool_call_chunks():
-    """tool_call_chunks surface ToolCallStarted before the values snapshot;
-    updates-mode chunks are consumed; stream_mode includes updates."""
+async def test_runner_no_early_tool_call_started_from_chunks():
+    """(a) tool_call_chunks emit NO ToolCallStarted (the early row duplicated
+    the values-snapshot line in chat); the values snapshot emits the single
+    started event with full args. Updates-mode results are still consumed;
+    stream_mode includes updates."""
     from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
     from console.events import ToolCallStarted
@@ -338,9 +340,8 @@ async def test_runner_emits_tool_call_early_from_tool_call_chunks():
     events = [e async for e in runner.stream()]
     assert "updates" in graph.kwargs.get("stream_mode", [])
     started = [e for e in events if isinstance(e, ToolCallStarted)]
-    assert started and started[0].id == "c1" and started[0].name == "execute"
-    # early chunk-started precedes the values-snapshot ToolCallStarted duplicate
-    assert events.index(started[0]) < 3
+    assert len(started) == 1 and started[0].id == "c1" and started[0].name == "execute"
+    assert "ls" in started[0].args_preview  # full args from the values snapshot
 
 
 @pytest.mark.asyncio

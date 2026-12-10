@@ -1,8 +1,9 @@
 """Agent bridge: protocol, scripted replay runner, and real Deep Agents runner."""
 from __future__ import annotations
 import inspect
+import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import AsyncIterator, Protocol
 
 from langgraph.checkpoint.memory import InMemorySaver
@@ -94,8 +95,38 @@ def _content_text(content) -> str:
     return text if isinstance(text, str) else ""
 
 
-def _messages_to_events(messages, seen_ids: set[str]) -> list[AgentEvent]:
-    """Normalize individual messages (values snapshots and updates alike)."""
+_EXIT_CODE_RE = re.compile(r"\[Command (?:failed|succeeded) with exit code (-?\d+)\]")
+
+
+def _error_kind(exc: BaseException) -> str:
+    """Classify a fatal exception for stage-tagged display."""
+    mod = type(exc).__module__ or ""
+    name = type(exc).__name__
+    if "e2b" in mod or "Sandbox" in name:
+        return "sandbox"
+    if ("openai" in mod or "langchain_openai" in mod
+            or any(k in name for k in ("APIError", "RateLimit", "Authentication", "APIConnection"))):
+        return "model"
+    return "fatal"
+
+
+def _first_line(text: str, limit: int = 120) -> str:
+    lines = (text or "").strip().splitlines()
+    return (lines[0] if lines else "")[:limit]
+
+
+def _messages_to_events(messages, seen_ids: set[str],
+                        tool_names: dict[str, str] | None = None) -> list[AgentEvent]:
+    """Normalize individual messages (values snapshots and updates alike).
+
+    Tool failures are derived from every signal available: message status,
+    additional_kwargs exit code, the ``[Command failed with exit code N]``
+    marker the filesystem middleware embeds in execute output (its
+    ToolMessages are always status=success), and sandbox-exception output
+    strings. The error text is kept unflattened (multi-line) in
+    ``ToolCallResult.error``; ``output_tail`` remains the flat preview.
+    Tool names fall back to the id->name map built from earlier tool calls
+    (some ToolMessages, e.g. subagent results, arrive nameless)."""
     events: list[AgentEvent] = []
 
     for msg in messages:
@@ -114,23 +145,37 @@ def _messages_to_events(messages, seen_ids: set[str]) -> list[AgentEvent]:
             args = _field(tc, "args", {}) or {}
             if not isinstance(args, dict):
                 args = {}
+            tc_id = str(_field(tc, "id", "") or "")
+            if tool_names is not None and tc_id:
+                tool_names[tc_id] = str(name)
             events.append(ToolCallStarted(
-                id=str(_field(tc, "id", "") or ""), name=name,
+                id=tc_id, name=name,
                 args_preview=summarize_args(name, args)))
         if role == "tool":
             status = _field(msg, "status", "success") or "success"
             tid = _field(msg, "tool_call_id") or mid or ""
             kwargs = _field(msg, "additional_kwargs") or {}
             exit_code = kwargs.get("exit_code") if isinstance(kwargs, dict) else None
+            if exit_code is None:
+                m = _EXIT_CODE_RE.search(text)
+                if m:
+                    exit_code = int(m.group(1))
+            name = str(_field(msg, "name") or "")
+            if not name and tool_names:
+                name = tool_names.get(str(tid), "")
+            sandbox_failed = text.lstrip().startswith("Error executing command")
+            ok = status != "error" and exit_code in (None, 0) and not sandbox_failed
             events.append(ToolCallResult(
-                id=str(tid), ok=status != "error", exit_code=exit_code,
-                output_tail=preview(text, 200), name=str(_field(msg, "name") or "")))
+                id=str(tid), ok=ok, exit_code=exit_code,
+                output_tail=preview(text, 200), name=name,
+                error=text.strip()[:4000] if not ok else ""))
     return events
 
 
-def _snapshot_to_events(snapshot: dict, seen_ids: set[str]) -> list[AgentEvent]:
+def _snapshot_to_events(snapshot: dict, seen_ids: set[str],
+                        tool_names: dict[str, str] | None = None) -> list[AgentEvent]:
     """Normalize one LangGraph state snapshot into AgentEvents (dedup by message id)."""
-    events = _messages_to_events(snapshot.get("messages", []), seen_ids)
+    events = _messages_to_events(snapshot.get("messages", []), seen_ids, tool_names)
 
     todos = snapshot.get("todos")
     if todos:
@@ -167,6 +212,10 @@ class RealRunner(SessionRunner):
         self._config = {"configurable": {"thread_id": session_id}}
         self._seen: set[str] = set()
         self._pending_count = 1
+        self._tool_names: dict[str, str] = {}
+        self._tool_error_count = 0
+        self._last_tool_error = ""
+        self._saw_text = False
         self._streamed_ids: set[str] = set()
         self._tool_started_ids: set[str] = set()
         self._pending_delta: dict[str, str] = {}
@@ -243,8 +292,19 @@ class RealRunner(SessionRunner):
                 flushed = self._flush_delta(e.id, force=True)
                 if flushed:
                     yield flushed
+            if isinstance(e, Message) and e.text.strip():
+                self._saw_text = True
             if isinstance(e, ToolCallStarted) and e.id:
                 self._tool_started_ids.add(e.id)
+                if e.name:
+                    self._tool_names[e.id] = e.name
+            if isinstance(e, ToolCallResult):
+                if not e.name and e.id in self._tool_names:
+                    e = replace(e, name=self._tool_names[e.id])
+                if not e.ok:
+                    self._tool_error_count += 1
+                    detail = _first_line(e.error or e.output_tail)
+                    self._last_tool_error = f"{e.name or 'tool'}: {detail}"
             if isinstance(e, ApprovalRequested):
                 self._pending_count = max(1, len(e.actions))
             yield e
@@ -269,13 +329,10 @@ class RealRunner(SessionRunner):
             for e in self._drain_diffs():
                 yield e
             if mode == "messages":
+                # No early ToolCallStarted from tool_call_chunks: the values
+                # snapshot emits the single started event with full args
+                # (the early row only ever fed the deleted Tool Log pane).
                 chunk = payload[0] if isinstance(payload, tuple) else payload
-                for tc in getattr(chunk, "tool_call_chunks", None) or []:
-                    tname = tc.get("name") if isinstance(tc, dict) else getattr(tc, "name", None)
-                    cid = tc.get("id") if isinstance(tc, dict) else getattr(tc, "id", None)
-                    if tname and cid and str(cid) not in self._tool_started_ids:
-                        self._tool_started_ids.add(str(cid))
-                        yield ToolCallStarted(id=str(cid), name=tname, args_preview="")
                 for delta in self._delta_for_chunk(chunk, ns):
                     yield delta
                 continue
@@ -284,20 +341,25 @@ class RealRunner(SessionRunner):
                 if isinstance(payload, dict):
                     for _node, upd in payload.items():
                         if isinstance(upd, dict):
-                            upd_events.extend(_messages_to_events(upd.get("messages") or [], self._seen))
+                            upd_events.extend(_messages_to_events(
+                                upd.get("messages") or [], self._seen, self._tool_names))
                             if upd.get("todos"):
                                 upd_events.append(PlanUpdated(todos=list(upd["todos"])))
                 async for e in self._emit_all(upd_events):
                     yield e
                 continue
-            evts = _snapshot_to_events(payload, self._seen)
+            evts = _snapshot_to_events(payload, self._seen, self._tool_names)
             interrupted = any(isinstance(e, ApprovalRequested) for e in evts)
             async for e in self._emit_all(evts):
                 yield e
             if interrupted:
                 return
         if not self._cancelled:
-            yield AgentFinished(text="")
+            yield AgentFinished(
+                text="",
+                reason="completed" if self._saw_text else "stopped_no_message",
+                tool_error_count=self._tool_error_count,
+                last_error=self._last_tool_error)
 
     async def stream(self) -> AsyncIterator[AgentEvent]:
         yield AgentStarted(session_id=self._session_id, task=self._task, model=str(self._model_name),
@@ -306,7 +368,7 @@ class RealRunner(SessionRunner):
             async for e in self._pump({"messages": [("user", self._task)]}):
                 yield e
         except Exception as exc:  # noqa: BLE001
-            yield AgentError(message=str(exc))
+            yield AgentError(message=str(exc), kind=_error_kind(exc), stage="stream")
 
     async def resume(self, decision: ApprovalDecision) -> AsyncIterator[AgentEvent]:
         if self._cancelled:
@@ -319,7 +381,7 @@ class RealRunner(SessionRunner):
                     count=getattr(self, "_pending_count", 1) or 1)):
                 yield e
         except Exception as exc:  # noqa: BLE001
-            yield AgentError(message=str(exc))
+            yield AgentError(message=str(exc), kind=_error_kind(exc), stage="resume")
 
     async def cancel(self) -> None:
         self._cancelled = True

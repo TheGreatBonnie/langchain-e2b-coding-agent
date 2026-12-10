@@ -226,11 +226,19 @@ class OperatorConsole(App):
                 self.notify("Already running", severity="warning")
                 return
             self.controller._apply(event)
+            display = event.message
+            if event.kind == "setup" and event.stage:
+                display = f"Sandbox setup failed ({event.stage}): {event.message}"
+            elif event.kind == "sandbox":
+                display = f"Sandbox error ({event.stage}): {event.message}" if event.stage \
+                    else f"Sandbox error: {event.message}"
+            elif event.kind == "model":
+                display = f"Model error: {event.message}"
             try:
-                self.query_one(ChatPane).add_error_line(event.message)
+                self.query_one(ChatPane).add_error_line(display)
             except Exception:  # noqa: BLE001 - main screen may be unmounted
                 pass
-            self.notify(event.message, severity="error")
+            self.notify(display, severity="error")
             self._refresh_status()
             self._stop_status_timer()
             self._run_started_at = None
@@ -275,14 +283,19 @@ class OperatorConsole(App):
         elif isinstance(event, AgentFinished):
             _done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
             _dur = (time.monotonic() - self._run_started_at) if self._run_started_at else None
-            chat.add_finished_summary(_done, len(self.controller.todos), _dur)
+            chat.add_finished_summary(
+                _done, len(self.controller.todos), _dur,
+                tool_error_count=event.tool_error_count or self.controller.tool_error_count,
+                last_error=event.last_error or self.controller.last_tool_error,
+                reason=event.reason)
             chat.set_activity(None)
         elif isinstance(event, DiffProduced):
             self.query_one(DiffPane).add_diff(event)
         done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
         self.query_one(StatusBar).update_status(
             self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos),
-            elapsed_s=(time.monotonic() - self._run_started_at) if self._run_started_at else None)
+            elapsed_s=(time.monotonic() - self._run_started_at) if self._run_started_at else None,
+            error_count=self.controller.tool_error_count)
         if isinstance(event, AgentFinished):
             self._stop_status_timer()
             self._run_started_at = None
@@ -362,7 +375,8 @@ class OperatorConsole(App):
         done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
         self.query_one(StatusBar).update_status(
             self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos),
-            elapsed_s=(time.monotonic() - self._run_started_at) if self._run_started_at else None)
+            elapsed_s=(time.monotonic() - self._run_started_at) if self._run_started_at else None,
+            error_count=self.controller.tool_error_count)
         try:
             self.query_one("#prompt-model", Static).update(f"console · {self.current_alias}")
         except Exception:  # noqa: BLE001 - main screen may be unmounted (home active)
