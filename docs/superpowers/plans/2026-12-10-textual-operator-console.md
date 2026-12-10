@@ -332,6 +332,12 @@ def test_proxies_unknown_attributes():
 Run: `uv add --dev pytest-asyncio && uv run pytest tests/test_diff_backend.py -v`
 Expected: FAIL with `ModuleNotFoundError: No module named 'console.diff_backend'`
 
+> Also add to `pyproject.toml` so async tests run without per-file config:
+> ```toml
+> [tool.pytest.ini_options]
+> asyncio_mode = "auto"
+> ```
+
 - [ ] **Step 3: Implement diff_backend.py**
 
 ```python
@@ -416,9 +422,9 @@ git commit -m "feat(console): diff-tracking backend proxy"
 **Interfaces:**
 - Consumes: `console.events.*`.
 - Produces:
-  - `class SessionRunner(Protocol)` with `stream() -> AsyncIterator[AgentEvent]`, `async resume(decision: ApprovalDecision) -> None`, `async cancel() -> None`.
+  - `class SessionRunner(Protocol)` with `stream() -> AsyncIterator[AgentEvent]`, `resume(decision: ApprovalDecision) -> AsyncIterator[AgentEvent]`, `async cancel() -> None`.
   - `@dataclass ApprovalDecision: approve: bool; reason: str = ""`.
-  - `class ScriptedRunner:` `__init__(self, events: list[AgentEvent], on_resume: list[AgentEvent] | None = None)`; `stream()` yields `events`; `resume()` yields nothing but records decision in `self.decisions`; `cancel()` sets `self.cancelled=True`.
+  - `class ScriptedRunner:` `__init__(self, events: list[AgentEvent])`; `stream()` yields `events`; `resume()` is an async generator that records the decision in `self.decisions` and yields nothing extra; `cancel()` sets `self.cancelled=True`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -440,8 +446,8 @@ async def test_scripted_runner_yields_events_in_order():
 @pytest.mark.asyncio
 async def test_resume_records_decision():
     runner = ScriptedRunner([AgentFinished("x")])
-    await runner.resume(ApprovalDecision(approve=False, reason="no"))
-    assert runner.decisions[0].approve is False
+    got = [e async for e in runner.resume(ApprovalDecision(approve=False, reason="no"))]
+    assert got == [] and runner.decisions[0].approve is False
 
 
 @pytest.mark.asyncio
@@ -476,7 +482,7 @@ class ApprovalDecision:
 
 class SessionRunner(Protocol):
     def stream(self) -> AsyncIterator[AgentEvent]: ...
-    async def resume(self, decision: ApprovalDecision) -> None: ...
+    def resume(self, decision: ApprovalDecision) -> AsyncIterator[AgentEvent]: ...
     async def cancel(self) -> None: ...
 
 
@@ -494,8 +500,10 @@ class ScriptedRunner:
                 return
             yield event
 
-    async def resume(self, decision: ApprovalDecision) -> None:
+    async def resume(self, decision: ApprovalDecision) -> AsyncIterator[AgentEvent]:
         self.decisions.append(decision)
+        return
+        yield  # pragma: no cover - marks this as an async generator
 
     async def cancel(self) -> None:
         self.cancelled = True
@@ -524,7 +532,7 @@ git commit -m "feat(console): session runner protocol and scripted runner"
 **Interfaces:**
 - Produces:
   - `class RealRunner(SessionRunner):`
-    - `__init__(self, model, sandbox, backend, *, memory: list[str] | None = None, skills: list[str] | None = None, tools=None, subagents=None, session_id: str = "session")`
+    - `__init__(self, model, sandbox, backend, *, memory: list[str] | None = None, skills: list[str] | None = None, tools=None, subagents=None, session_id: str = "session", build_graph: bool = True)`
     - Builds `DiffTrackingBackend(backend, self._handle_diff)` stored as `self.backend`.
     - Builds the graph in `__init__` via `create_deep_agent(... interrupt_on=GATED_TOOLS, checkpointer=InMemorySaver())`, `GATED_TOOLS = {"execute": True, "write_file": True, "edit_file": True}`.
     - `stream()` runs the graph with `astream(..., stream_mode="values", config=self._config)`, normalizes each state snapshot, and yields events; when a snapshot contains `__interrupt__`, yields `ApprovalRequested` with `interrupt_id`, `actions`, `review_configs` and **returns** (the controller calls `resume`).
@@ -651,20 +659,23 @@ class RealRunner:
     """Bridges create_deep_agent + E2B to the AgentEvent stream."""
 
     def __init__(self, model, sandbox, backend, *, memory=None, skills=None,
-                 tools=None, subagents=None, session_id: str = "session"):
+                 tools=None, subagents=None, session_id: str = "session", build_graph: bool = True):
         from deepagents import create_deep_agent
         self._session_id = session_id
         self._model_name = getattr(model, "model_name", None) or getattr(model, "model", "model")
         self._cancelled = False
+        self._task = ""
         self._config = {"configurable": {"thread_id": session_id}}
         self._seen: set[str] = set()
         self._diff_queue: list[AgentEvent] = []
         self.backend = DiffTrackingBackend(backend, self._diff_queue.append)
-        self._graph = create_deep_agent(
-            model=model, memory=memory, skills=skills, tools=tools or [],
-            subagents=subagents or [], backend=self.backend,
-            interrupt_on=GATED_TOOLS, checkpointer=InMemorySaver(),
-        )
+        self._graph = None
+        if build_graph:
+            self._graph = create_deep_agent(
+                model=model, memory=memory, skills=skills, tools=tools or [],
+                subagents=subagents or [], backend=self.backend,
+                interrupt_on=GATED_TOOLS, checkpointer=InMemorySaver(),
+            )
 
     def _handle_diff(self, event: DiffProduced) -> None:
         self._diff_queue.append(event)
@@ -709,7 +720,7 @@ class RealRunner:
         self._cancelled = True
 ```
 
-> Note: `self._task` is assigned by the controller before `stream()` (Task 5). `resume` is an async generator here; the controller iterates it. Keep the `SessionRunner` protocol's `resume` as `AsyncIterator[AgentEvent]` — update the protocol in Task 5 to match.
+> Note: `self._task` is assigned by the controller before `stream()` (Task 5). `resume` is an async generator here; the controller iterates it, matching the `SessionRunner` protocol defined in Task 3.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -729,7 +740,7 @@ git commit -m "feat(console): real deepagents runner with interrupt/resume"
 
 **Files:**
 - Create: `console/controller.py`
-- Modify: `console/runner.py` (align `SessionRunner.resume` return type to `AsyncIterator[AgentEvent]`)
+- Modify: `console/runner.py` (verify `SessionRunner.resume` returns `AsyncIterator[AgentEvent]`; Task 3 already defines it that way)
 - Test: `tests/test_controller.py`
 
 **Interfaces:**
@@ -1918,6 +1929,6 @@ git commit -m "feat(console): theming, help, docs, full test suite green"
 
 **Placeholder scan:** No TBD/TODO. Task 11's `_real_factory` is marked `pragma: no cover` but fully specified. Task 4/5 include an explicit note about aligning the `SessionRunner.resume` return type — implementers must update both.
 
-**Type consistency:** `SessionRunner.resume` must yield `AgentEvent`s (defined in Task 5 note). `AgentController._apply` is used by `app.py` (Task 9) and tested (Task 5) — same name both places. `DiffTrackingBackend.aedit` signature matches the verified E2B backend. Decision payloads match verified LangChain shape (`{"decisions":[{"type":"approve"}]}`).
+**Type consistency:** `SessionRunner.resume` yields `AgentEvent`s (defined consistently in Task 3 and consumed in Task 5). `AgentController._apply` is used by `app.py` (Task 9) and tested (Task 5) — same name both places. `DiffTrackingBackend.aedit` signature matches the verified E2B backend. Decision payloads match verified LangChain shape (`{"decisions":[{"type":"approve"}]}`).
 
 **Known follow-ups (not in this plan):** session persistence, multi-session manager, cost/telemetry, rollback/undo (Spec 2).
