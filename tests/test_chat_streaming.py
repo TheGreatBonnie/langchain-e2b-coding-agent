@@ -317,3 +317,50 @@ async def test_stream_strip_flows_after_history_not_pinned_bottom():
             getattr(strip, "_Static__content", "") if not hasattr(
                 getattr(strip, "_Static__content", ""), "markup") else strip._Static__content.markup)
         gate.set()
+
+
+def _visible_blank(line) -> bool:
+    """A blank row that actually renders (non-empty segments), unlike write('')."""
+    return line.text.strip() in ("", "▌") and len(getattr(line, "_segments", [])) > 0
+
+
+@pytest.mark.asyncio
+async def test_turn_spacing_visible_blank_rows_between_turns():
+    def factory(req):
+        t = req.task if hasattr(req, "task") else req
+        return ScriptedRunner([
+            AgentStarted("s", t, "m"),
+            Message("assistant", "the answer"),
+            AgentFinished("done"),
+        ])
+
+    app = OperatorConsole(factory, env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.query_one("#input").value = "my question"
+        await pilot.press("enter")
+        await pilot.pause(); await pilot.pause()
+        app.query_one("#input").value = "follow up"
+        await pilot.press("enter")
+        await pilot.pause(); await pilot.pause()
+        lines = list(app.query_one("#chat-log").lines)
+        texts = [getattr(l, "text", "") for l in lines]
+        u1 = next(i for i, t in enumerate(texts) if "my question" in t)
+        a1 = next(i for i, t in enumerate(texts) if "the answer" in t)
+        u2 = next(i for i, t in enumerate(texts) if "follow up" in t)
+        assert any(_visible_blank(l) for l in lines[u1 + 1:a1])
+        assert any(_visible_blank(l) for l in lines[a1 + 1:u2])
+
+
+@pytest.mark.asyncio
+async def test_panes_have_no_border():
+    from textual.widgets import TabbedContent
+
+    from console.widgets.chat_pane import ChatPane
+    from console.widgets.tool_log import ToolLogPane
+
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        for widget in (app.query_one(ChatPane), app.query_one(ToolLogPane),
+                       app.query_one(TabbedContent)):
+            assert "round" not in str(widget.styles.border)

@@ -39,6 +39,14 @@ class ChatPane(VerticalScroll):
         if self.is_mounted:
             self.scroll_end(animate=False)
 
+    def _ensure_blank_line(self) -> None:
+        """Write a real blank row unless the last line is already blank.
+
+        A single-space Text renders at full height (unlike write(""))."""
+        log = self._log()
+        if log.lines and getattr(log.lines[-1], "text", "").strip() not in ("", "▌"):
+            log.write(Text(" "))
+
     def _log(self) -> RichLog:
         return self.query_one("#chat-log", RichLog)
 
@@ -73,21 +81,28 @@ class ChatPane(VerticalScroll):
             self.scroll_home(animate=False)
 
     def add_user_message(self, text: str) -> None:
-        """Render the operator's query as a distinct block (accent bar + fill)."""
+        """Render the operator's query as a padded block (accent bar + fill)."""
         self.clear_welcome()
+        self._ensure_blank_line()
         width = self._log().size.width or 80
-        for line in text.splitlines() or [text]:
+
+        def block_line(content_text: str) -> Text:
             content = Text()
             content.append("▌ ", style="bold #ff9f43")
-            content.append(line.ljust(max(0, width - 2))[:max(0, width - 2)],
+            content.append(content_text.ljust(max(0, width - 2))[:max(0, width - 2)],
                            style="on #2b2b2b")
-            self._log().write(content)
-        self._log().write("")
+            return content
+
+        self._log().write(block_line(""))
+        for line in text.splitlines() or [text]:
+            self._log().write(block_line(line))
+        self._log().write(block_line(""))
         self._scroll_bottom()
 
     def add_event(self, event: AgentEvent) -> None:
         if isinstance(event, Message):
             self.clear_welcome()
+            self._ensure_blank_line()
             if self._stream_text:
                 # Finalize the streamed buffer exactly once; the completed
                 # Message text is the same content, already rendered live.
