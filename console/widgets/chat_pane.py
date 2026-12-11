@@ -6,6 +6,7 @@ area; the completed Message finalizes the buffered text into history once.
 """
 from __future__ import annotations
 
+import re
 import textwrap
 
 from textual.app import ComposeResult
@@ -235,6 +236,53 @@ class ChatPane(VerticalScroll):
 
     def add_error_line(self, message: str) -> None:
         self._log().write(Text(f"✗ {message}", style="red"))
+        self._scroll_bottom()
+
+    _HUNK_RE = re.compile(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+    def add_diff_block(self, event) -> None:
+        """Full unified diff inline at the edit point (OpenCode-style):
+        header with counts, per-line numbers from @@ hunks, tinted
+        added/removed rows. Every line is shown (no preview cap)."""
+        self.clear_welcome()
+        log = self._log()
+        header = Text(f"± {event.path}  ", style="bold white")
+        header.append(f"+{event.added}", style="bold green")
+        header.append(" ", style="bold white")
+        header.append(f"-{event.removed}", style="bold red")
+        log.write(header)
+        old_no = new_no = None
+        for raw in event.unified_diff.splitlines():
+            if raw.startswith(("---", "+++")):
+                continue
+            m = self._HUNK_RE.match(raw)
+            if m:
+                old_no, new_no = int(m.group(1)), int(m.group(2))
+                log.write(Text("┆", style="dim"))
+                continue
+            if raw[:1] in "+- ":
+                sign, content = raw[0], raw[1:]
+            else:
+                sign, content = " ", raw
+            if sign == "+":
+                no, style = new_no, "#7ee787 on #0f2417"
+                if new_no is not None:
+                    new_no += 1
+            elif sign == "-":
+                no, style = old_no, "#ff7b72 on #2a1215"
+                if old_no is not None:
+                    old_no += 1
+            else:
+                no, style = new_no, "dim"
+                if old_no is not None:
+                    old_no += 1
+                if new_no is not None:
+                    new_no += 1
+            line = Text()
+            line.append(f"{no:>4} " if no is not None else "     ", style="dim")
+            line.append(f"{sign} ", style=style)
+            line.append(content[:300], style=style)
+            log.write(line)
         self._scroll_bottom()
 
     def add_tool_result(self, event: ToolCallResult) -> None:

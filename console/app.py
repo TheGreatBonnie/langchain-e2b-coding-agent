@@ -9,7 +9,7 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.message import Message as TMessage
-from textual.widgets import Footer, Header, Input, Static, TabbedContent, TabPane
+from textual.widgets import Footer, Header, Input, Static
 from textual.screen import Screen
 
 from console import commands
@@ -26,7 +26,6 @@ from console.preflight import Check, check_env, check_models, missing
 from console.runner import SessionRunner
 from console.widgets.approval import ApprovalScreen
 from console.widgets.chat_pane import ChatPane
-from console.widgets.diff_pane import DiffPane
 from console.widgets.home import HomeScreen
 from console.widgets.input_pane import InputPane
 from console.widgets.model_select import ModelSelectScreen
@@ -50,11 +49,7 @@ def _main_layout():
                 yield InputPane()
                 yield Static("", id="prompt-model", classes="muted")
         with Vertical(id="right"):
-            with TabbedContent():
-                with TabPane("Plan", id="plan"):
-                    yield PlanPane()
-                with TabPane("Diff", id="diff"):
-                    yield DiffPane()
+            yield PlanPane()
     yield Footer()
 
 
@@ -142,6 +137,7 @@ class OperatorConsole(App):
         self._pending_home_task: str | None = None
         self._main_setup_done = False
         self._last_plan_key: str | None = None
+        self._diff_shown: set[str] = set()
         self._run_started_at: float | None = None
         self._status_timer = None
         self._main_screen = ConsoleScreen()
@@ -254,6 +250,7 @@ class OperatorConsole(App):
         self.controller._apply(event)
         chat = self.query_one(ChatPane)
         if isinstance(event, UserMessage):
+            self._diff_shown.clear()
             chat.add_user_message(event.text)
             chat.set_activity("Thinking…")
             self._run_started_at = time.monotonic()
@@ -286,7 +283,12 @@ class OperatorConsole(App):
             chat.add_tool_started(event)
             chat.set_activity(f"Running {event.name}…")
         elif isinstance(event, ToolCallResult):
-            chat.add_tool_result(event)
+            if event.path and event.path in self._diff_shown:
+                # Full diff already rendered inline for this edit: skip the
+                # bare "✓ File saved" line that would duplicate it.
+                self._diff_shown.discard(event.path)
+            else:
+                chat.add_tool_result(event)
             chat.set_activity("Thinking…")
         elif isinstance(event, AgentFinished):
             _done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
@@ -299,7 +301,8 @@ class OperatorConsole(App):
             chat.set_activity(None)
             self._maybe_sync_back()
         elif isinstance(event, DiffProduced):
-            self.query_one(DiffPane).add_diff(event)
+            chat.add_diff_block(event)
+            self._diff_shown.add(event.path)
         done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
         self.query_one(StatusBar).update_status(
             self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos),
@@ -361,7 +364,7 @@ class OperatorConsole(App):
             else:
                 self.notify("Demo runner is only available via --demo launch")
         elif cmd.kind == "diff":
-            self.query_one(TabbedContent).active = "diff"
+            self.query_one(ChatPane).add_progress("Diffs are shown inline in the chat")
 
     def action_cancel_run(self) -> None:
         self._do_cancel()

@@ -2,22 +2,19 @@
 import pytest
 from textual.app import App, ComposeResult
 from console.widgets.plan import PlanPane
-from console.widgets.diff_pane import DiffPane
-from console.events import ToolCallStarted, ToolCallResult, DiffProduced
+from console.events import ToolCallStarted, ToolCallResult
 
 
 class Harness(App):
     def compose(self) -> ComposeResult:
         yield PlanPane()
-        yield DiffPane()
 
 
 @pytest.mark.asyncio
-async def test_plan_and_diff_panes_render():
+async def test_plan_pane_renders():
     app = Harness()
     async with app.run_test() as pilot:
         app.query_one(PlanPane).render_todos([{"content": "step", "status": "in_progress"}])
-        app.query_one(DiffPane).add_diff(DiffProduced("/p/a.py", "-a\n+b\n", 1, 1))
         assert app.query_one(PlanPane).root.children
 
 
@@ -256,15 +253,17 @@ async def test_help_command_pushes_first_run_screen():
 
 
 @pytest.mark.asyncio
-async def test_diff_command_activates_diff_tab():
+async def test_diff_command_points_at_inline_chat():
     from textual.widgets import TabbedContent
     from console.runner import ScriptedRunner
+    from test_chat_streaming import history_text
     app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL)
     async with app.run_test() as pilot:
         app.query_one("#input").value = "/diff"
         await pilot.press("ctrl+enter")
         await pilot.pause()
-        assert app.query_one(TabbedContent).active == "diff"
+        assert len(app.query(TabbedContent)) == 0
+        assert "inline" in history_text(app)
 
 
 @pytest.mark.asyncio

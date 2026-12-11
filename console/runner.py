@@ -116,7 +116,8 @@ def _first_line(text: str, limit: int = 120) -> str:
 
 
 def _messages_to_events(messages, seen_ids: set[str],
-                        tool_names: dict[str, str] | None = None) -> list[AgentEvent]:
+                        tool_names: dict[str, str] | None = None,
+                        tool_paths: dict[str, str] | None = None) -> list[AgentEvent]:
     """Normalize individual messages (values snapshots and updates alike).
 
     Tool failures are derived from every signal available: message status,
@@ -127,6 +128,10 @@ def _messages_to_events(messages, seen_ids: set[str],
     ``ToolCallResult.error``; ``output_tail`` remains the flat preview.
     Tool names fall back to the id->name map built from earlier tool calls
     (some ToolMessages, e.g. subagent results, arrive nameless)."""
+    if tool_names is None:
+        tool_names = {}  # local: infer within this batch at least
+    if tool_paths is None:
+        tool_paths = {}
     events: list[AgentEvent] = []
 
     for msg in messages:
@@ -148,6 +153,9 @@ def _messages_to_events(messages, seen_ids: set[str],
             tc_id = str(_field(tc, "id", "") or "")
             if tool_names is not None and tc_id:
                 tool_names[tc_id] = str(name)
+            if tool_paths is not None and tc_id and isinstance(args, dict):
+                if args.get("file_path"):
+                    tool_paths[tc_id] = str(args["file_path"])
             events.append(ToolCallStarted(
                 id=tc_id, name=name,
                 args_preview=summarize_args(name, args)))
@@ -163,11 +171,12 @@ def _messages_to_events(messages, seen_ids: set[str],
             name = str(_field(msg, "name") or "")
             if not name and tool_names:
                 name = tool_names.get(str(tid), "")
+            path = str(tool_paths.get(str(tid), "")) if tool_paths else ""
             sandbox_failed = text.lstrip().startswith("Error executing command")
             ok = status != "error" and exit_code in (None, 0) and not sandbox_failed
             events.append(ToolCallResult(
                 id=str(tid), ok=ok, exit_code=exit_code,
-                output_tail=preview(text, 200), name=name,
+                output_tail=preview(text, 200), name=name, path=path,
                 error=text.strip()[:4000] if not ok else ""))
     return events
 
@@ -193,9 +202,10 @@ def _interrupt_events(interrupts) -> list[ApprovalRequested]:
 
 
 def _snapshot_to_events(snapshot: dict, seen_ids: set[str],
-                        tool_names: dict[str, str] | None = None) -> list[AgentEvent]:
+                        tool_names: dict[str, str] | None = None,
+                        tool_paths: dict[str, str] | None = None) -> list[AgentEvent]:
     """Normalize one LangGraph state snapshot into AgentEvents (dedup by message id)."""
-    events = _messages_to_events(snapshot.get("messages", []), seen_ids, tool_names)
+    events = _messages_to_events(snapshot.get("messages", []), seen_ids, tool_names, tool_paths)
 
     todos = snapshot.get("todos")
     if todos:
@@ -220,6 +230,7 @@ class RealRunner(SessionRunner):
         self._seen: set[str] = set()
         self._pending_count = 1
         self._tool_names: dict[str, str] = {}
+        self._tool_paths: dict[str, str] = {}
         self._tool_error_count = 0
         self._last_tool_error = ""
         self._saw_text = False
@@ -308,6 +319,8 @@ class RealRunner(SessionRunner):
             if isinstance(e, ToolCallResult):
                 if not e.name and e.id in self._tool_names:
                     e = replace(e, name=self._tool_names[e.id])
+                if not e.path and e.id in self._tool_paths:
+                    e = replace(e, path=self._tool_paths[e.id])
                 if not e.ok:
                     self._tool_error_count += 1
                     detail = _first_line(e.error or e.output_tail)
@@ -346,7 +359,7 @@ class RealRunner(SessionRunner):
                     # never as text. Shared _seen dedups against the same
                     # message arriving via updates/values.
                     async for e in self._emit_all(
-                            _messages_to_events([chunk], self._seen, self._tool_names)):
+                            _messages_to_events([chunk], self._seen, self._tool_names, self._tool_paths)):
                         yield e
                     continue
                 for delta in self._delta_for_chunk(chunk, ns):
@@ -376,7 +389,7 @@ class RealRunner(SessionRunner):
                                 upd_todos = inner.get("todos")
                         if upd_msgs:
                             upd_events.extend(_messages_to_events(
-                                upd_msgs, self._seen, self._tool_names))
+                                upd_msgs, self._seen, self._tool_names, self._tool_paths))
                         if upd_todos:
                             upd_events.append(PlanUpdated(todos=list(upd_todos)))
                 # Interrupts surface in updates chunks in v2 streaming
@@ -390,7 +403,7 @@ class RealRunner(SessionRunner):
                 if interrupts:
                     return
                 continue
-            evts = _snapshot_to_events(payload, self._seen, self._tool_names)
+            evts = _snapshot_to_events(payload, self._seen, self._tool_names, self._tool_paths)
             interrupted = any(isinstance(e, ApprovalRequested) for e in evts)
             async for e in self._emit_all(evts):
                 yield e

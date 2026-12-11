@@ -72,6 +72,7 @@ class ToolCallResult(AgentEvent):
     output_tail: str = ""
     name: str = ""
     error: str = ""  # unflattened failure text (output_tail is a flat preview)
+    path: str = ""  # file_path arg of the originating tool call, when known
 
 
 @dataclass(frozen=True)

@@ -255,16 +255,18 @@ async def test_right_panes_are_sidebar_width():
 
 @pytest.mark.asyncio
 async def test_sidebar_tabs_fill_full_height_no_tool_log():
-    """Tool Log pane removed: TabbedContent owns 100% of sidebar height."""
+    """Tool Log and Diff tabs removed: PlanPane owns 100% of sidebar height."""
     from textual.widgets import DataTable, TabbedContent
+
+    from console.widgets.plan import PlanPane
 
     app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         right = app.query_one("#right")
-        tabs = app.query_one(TabbedContent)
         assert len(right.query(DataTable)) == 0
-        assert tabs.region.height == right.region.height
+        assert len(right.query(TabbedContent)) == 0
+        assert app.query_one(PlanPane).region.height == right.region.height
 
 
 @pytest.mark.asyncio
@@ -491,14 +493,13 @@ async def test_turn_spacing_visible_blank_rows_between_turns():
 
 @pytest.mark.asyncio
 async def test_panes_have_no_border():
-    from textual.widgets import TabbedContent
-
     from console.widgets.chat_pane import ChatPane
+    from console.widgets.plan import PlanPane
 
     app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        for widget in (app.query_one(ChatPane), app.query_one(TabbedContent)):
+        for widget in (app.query_one(ChatPane), app.query_one(PlanPane)):
             assert "round" not in str(widget.styles.border)
 
 
