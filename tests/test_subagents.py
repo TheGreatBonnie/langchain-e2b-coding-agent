@@ -1,7 +1,9 @@
 """Reliability subagents: planner/tester/reviewer/debugger defined in
-subagents.yaml with enforced write-deny permissions, passed through the
-loaders into create_deep_agent, with a console fallback loader that keeps
-them available even when coding_agent itself fails to import."""
+subagents.yaml. Boundaries are prompt contracts + inherited approval gating:
+FilesystemMiddleware rejects permission rules on execution backends, so the
+specs carry interrupt_on for read-only roles instead of permissions.
+Loaders pass spec keys through; the console fallback loader keeps the roles
+available even when coding_agent itself fails to import."""
 from pathlib import Path
 
 import pytest
@@ -26,7 +28,11 @@ def test_yaml_defines_reliability_roles_with_contracts():
         spec = config[role]
         assert spec["description"].strip()
         assert spec["system_prompt"].strip()
-        assert _deny_write(spec), f"{role} must deny writes"
+        # No permission rules: unsupported with execution backends upstream.
+        assert "permissions" not in spec, f"{role} must not carry permissions"
+    # Read-only roles gate every risky tool via approvals instead.
+    for role in ("planner", "reviewer"):
+        assert config[role]["interrupt_on"]["execute"] is True
     assert "acceptance" in config["planner"]["system_prompt"].lower()
     assert "exit" in config["tester"]["system_prompt"].lower()
     assert "APPROVED" in config["reviewer"]["system_prompt"]
@@ -67,8 +73,6 @@ def test_coding_agent_loader_passes_through_permissions(monkeypatch, tmp_path):
 
 
 def test_console_fallback_loader_when_coding_agent_import_fails():
-    from deepagents.middleware.filesystem import FilesystemPermission
-
     from console.__main__ import _headless_tools_and_subagents
 
     def boom(_name):
@@ -79,10 +83,9 @@ def test_console_fallback_loader_when_coding_agent_import_fails():
     names = {s["name"] for s in specs}
     assert ROLES <= names
     assert "researcher" not in names  # needs the web_search callable: dropped
-    for spec in specs:
-        perm = spec["permissions"][0]
-        assert isinstance(perm, FilesystemPermission)
-        assert perm.mode == "deny" and "write" in perm.operations
+    by_name = {s["name"]: s for s in specs}
+    assert by_name["planner"]["interrupt_on"]["execute"] is True
+    assert by_name["reviewer"]["interrupt_on"]["edit_file"] is True
 
 
 def test_real_runner_receives_fallback_specs_with_permissions(monkeypatch):
@@ -107,8 +110,8 @@ def test_real_runner_receives_fallback_specs_with_permissions(monkeypatch):
     RealRunner(DummyModel(), object(), object(), subagents=specs, build_graph=True)
     passed = {s["name"]: s for s in captured["subagents"]}
     assert ROLES <= set(passed)
-    for role in ROLES:
-        assert passed[role]["permissions"][0].mode == "deny"
+    assert passed["planner"]["interrupt_on"]["execute"] is True
+    assert passed["reviewer"]["interrupt_on"]["write_file"] is True
 
 
 def test_agents_md_mandates_delegation_workflow():

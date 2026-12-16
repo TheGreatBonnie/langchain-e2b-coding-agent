@@ -271,3 +271,23 @@ def test_graph_with_wrapped_backend_registers_execute_tool():
     graph = create_deep_agent(
         model=FakeListChatModel(responses=["ok"]), backend=wrapped, subagents=[])
     assert "execute" in graph.nodes["tools"].bound.tools_by_name
+
+
+def test_graph_builds_with_interrupt_gated_subagent_through_wrapped_backend():
+    """Regression: permission rules + execution backend → NotImplementedError
+    upstream, so subagent boundaries use interrupt_on gating instead; the
+    wrapped backend must still pass supports_execution (execute visible)."""
+    from deepagents import create_deep_agent
+    from deepagents.middleware.filesystem import supports_execution
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    wrapped = DiffTrackingBackend(_raw_e2b_backend(), lambda e: None)
+    assert supports_execution(wrapped) is True
+    spec = {
+        "name": "planner", "description": "plan", "system_prompt": "plan",
+        "tools": [],
+        "interrupt_on": {"execute": True, "write_file": True, "edit_file": True},
+    }
+    graph = create_deep_agent(
+        model=FakeListChatModel(responses=["ok"]), backend=wrapped, subagents=[spec])
+    assert "execute" in graph.nodes["tools"].bound.tools_by_name

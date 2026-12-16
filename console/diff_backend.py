@@ -38,9 +38,15 @@ class DiffTrackingBackend:
         self._on_diff = on_diff
         self._cache: dict[str, str] = {}
 
-    def __getattr__(self, name):  # proxy everything else (execute, glob, grep, ...)
+    def __getattr__(self, name):
         if name == "_inner":
             raise AttributeError(name)
+        if name == "default":  # CompositeBackend shape expected by middleware
+            return getattr(self._inner, "default", self._inner)
+        if name == "routes":
+            return getattr(self._inner, "routes", {})
+        if name == "artifacts_root":
+            return getattr(self._inner, "artifacts_root", "/")
         return getattr(self._inner, name)
 
     async def aread(self, file_path: str, offset: int = 0, limit: int = 2000):
@@ -94,7 +100,10 @@ class DiffTrackingBackend:
 # backend passes isinstance(..., SandboxBackendProtocol) via
 # supports_execution(). This proxy delegates everything via __getattr__ but
 # does not inherit the protocol, so register it as a virtual subclass —
-# without this the live agent silently has no shell tool at all.
+# without this the live agent silently has no shell tool at all. (Permission
+# rules are deliberately NOT used on subagent specs: FilesystemMiddleware
+# rejects permissions combined with execution backends, and composite route
+# scoping would strip absolute E2B paths before delegating.)
 try:
     from deepagents.backends.protocol import SandboxBackendProtocol as _SandboxProtocol
 

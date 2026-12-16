@@ -18,10 +18,6 @@ planner:
     paths), and risks or unknowns. Acceptance criteria must be verifiable by
     running a command. Never edit files or run commands yourself.
   tools: []
-  permissions:
-    - operations: [write]
-      paths: ["/**"]
-      mode: deny
   interrupt_on:
     execute: true
     write_file: true
@@ -38,10 +34,6 @@ tester:
     overall verdict. Never edit files or fix code yourself — report
     failures faithfully, including flaky or partial output.
   tools: []
-  permissions:
-    - operations: [write]
-      paths: ["/**"]
-      mode: deny
 
 reviewer:
   description: "Read-only review of the current code against the plan and its acceptance checks. Use after the tester passes. Cannot edit files or run commands."
@@ -53,10 +45,6 @@ reviewer:
     issues, end your report with the single word APPROVED. Never edit
     files or run commands yourself.
   tools: []
-  permissions:
-    - operations: [write]
-      paths: ["/**"]
-      mode: deny
   interrupt_on:
     execute: true
     write_file: true
@@ -73,7 +61,3 @@ debugger:
     cause, and the suggested fix location for the main agent. Never edit
     files or apply fixes yourself.
   tools: []
-  permissions:
-    - operations: [write]
-      paths: ["/**"]
-      mode: deny

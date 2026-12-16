@@ -89,7 +89,7 @@ def test_creator_uploads_only_selected_project(monkeypatch):
 
     class FakeBackend:
         def __init__(self, sandbox=None, workdir=None): pass
-        def upload_files(self, files): uploaded.extend(files)
+        def upload_files(self, files): uploaded.extend(files); return []
 
     fake_e2b = types.ModuleType("e2b")
     fake_e2b.Sandbox = FakeSandbox
@@ -126,7 +126,7 @@ def test_creator_with_no_selection_creates_empty_projects_dir(monkeypatch):
 
     class FakeBackend:
         def __init__(self, sandbox=None, workdir=None): pass
-        def upload_files(self, files): uploaded.extend(files)
+        def upload_files(self, files): uploaded.extend(files); return []
 
     fake_e2b = types.ModuleType("e2b")
     fake_e2b.Sandbox = FakeSandbox
@@ -168,7 +168,7 @@ def _fake_e2b_modules(monkeypatch):
 
     class FakeBackend:
         def __init__(self, sandbox=None, workdir=None): pass
-        def upload_files(self, files): pass
+        def upload_files(self, files): return []
 
     fake_e2b = types.ModuleType("e2b")
     fake_e2b.Sandbox = FakeSandbox
