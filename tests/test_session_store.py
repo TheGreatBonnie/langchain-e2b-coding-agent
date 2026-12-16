@@ -1,4 +1,4 @@
-from console.session_store import SessionStore, state_dir
+from console.session_store import SessionStore, make_checkpointer, state_dir
 
 
 def test_state_dir_env_override(monkeypatch, tmp_path):
@@ -36,4 +36,40 @@ def test_saver_roundtrip_thread_isolation(tmp_path):
     assert got is not None and got.checkpoint["id"] == "1"
     other = store.saver.get_tuple({**cfg, "configurable": {"thread_id": "t2", "checkpoint_ns": ""}})
     assert other is None
+    store.close()
+
+
+def _bad_db_path(tmp_path):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory")
+    return blocker / "s.db"
+
+
+def test_make_checkpointer_bad_path_returns_none(tmp_path):
+    assert make_checkpointer(_bad_db_path(tmp_path)) is None
+
+
+def test_session_store_bad_path_degrades(tmp_path):
+    store = SessionStore(_bad_db_path(tmp_path))
+    assert store.saver is None
+    assert store.available is False
+    assert store.get("t1") is None
+    assert store.list_recent() == []
+    assert store.latest() is None
+    store.create_or_update("t1", title="x")
+    store.add_tokens("t1", 1, 1)
+    store.touch("t1", last_error="boom")
+    assert store.get("t1") is None
+    store.close()
+
+
+def test_list_recent_tie_breaker(tmp_path):
+    store = SessionStore(tmp_path / "s.db")
+    store.create_or_update("ta", title="a")
+    store.create_or_update("tb", title="b")
+    # Force identical timestamps so ordering must fall back to thread_id DESC.
+    store._conn.execute(
+        "UPDATE sessions SET created_at = 1000.0, updated_at = 1000.0")
+    store._conn.commit()
+    assert [r["thread_id"] for r in store.list_recent()] == ["tb", "ta"]
     store.close()

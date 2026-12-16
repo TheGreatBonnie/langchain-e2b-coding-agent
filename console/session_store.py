@@ -30,15 +30,23 @@ class CheckpointerHandle:
 
 
 def make_checkpointer(db_path: Path) -> CheckpointerHandle | None:
+    cm = None
+    entered = False
     try:
         from langgraph.checkpoint.sqlite import SqliteSaver
 
         db_path.parent.mkdir(parents=True, exist_ok=True)
         cm = SqliteSaver.from_conn_string(str(db_path))
         saver = cm.__enter__()
+        entered = True
         saver.setup()
         return CheckpointerHandle(saver, cm)
     except Exception as exc:  # noqa: BLE001 - storage must never block runs
+        if cm is not None and entered:
+            try:
+                cm.__exit__(None, None, None)
+            except Exception:  # noqa: BLE001
+                pass
         logger.warning("checkpointer unavailable, running ephemeral: %s", exc)
         return None
 
@@ -48,18 +56,28 @@ class SessionStore:
         self.db_path = Path(db_path)
         self._handle = make_checkpointer(self.db_path)
         self.saver = self._handle.saver if self._handle else None
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._conn.execute(
-            """CREATE TABLE IF NOT EXISTS sessions (
-                thread_id TEXT PRIMARY KEY, title TEXT, model_alias TEXT,
-                project_name TEXT, sandbox_id TEXT,
-                created_at REAL, updated_at REAL,
-                input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
-                last_error TEXT)"""
-        )
-        self._conn.commit()
+        self._conn = None
+        try:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+            self._conn.row_factory = sqlite3.Row
+            self._conn.execute(
+                """CREATE TABLE IF NOT EXISTS sessions (
+                    thread_id TEXT PRIMARY KEY, title TEXT, model_alias TEXT,
+                    project_name TEXT, sandbox_id TEXT,
+                    created_at REAL, updated_at REAL,
+                    input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
+                    last_error TEXT)"""
+            )
+            self._conn.commit()
+        except Exception as exc:  # noqa: BLE001 - storage must never block runs
+            logger.warning("session metadata unavailable, running ephemeral: %s", exc)
+            if self._conn is not None:
+                try:
+                    self._conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._conn = None
 
     @property
     def available(self) -> bool:
@@ -67,6 +85,8 @@ class SessionStore:
 
     def create_or_update(self, thread_id, title=None, model_alias=None,
                          project_name=None, sandbox_id=None) -> None:
+        if self._conn is None:
+            return
         now = time.time()
         self._conn.execute(
             """INSERT INTO sessions (thread_id, title, model_alias, project_name,
@@ -83,6 +103,8 @@ class SessionStore:
         self._conn.commit()
 
     def add_tokens(self, thread_id, input_tokens: int, output_tokens: int) -> None:
+        if self._conn is None:
+            return
         self._conn.execute(
             """UPDATE sessions SET input_tokens = input_tokens + ?,
                    output_tokens = output_tokens + ?, updated_at = ?
@@ -92,6 +114,8 @@ class SessionStore:
         self._conn.commit()
 
     def touch(self, thread_id, last_error=None) -> None:
+        if self._conn is None:
+            return
         self._conn.execute(
             """UPDATE sessions SET updated_at = ?,
                    last_error = COALESCE(?, last_error) WHERE thread_id = ?""",
@@ -100,13 +124,19 @@ class SessionStore:
         self._conn.commit()
 
     def get(self, thread_id) -> dict | None:
+        if self._conn is None:
+            return None
         row = self._conn.execute(
             "SELECT * FROM sessions WHERE thread_id = ?", (thread_id,)).fetchone()
         return dict(row) if row else None
 
     def list_recent(self, limit: int = 20) -> list[dict]:
+        if self._conn is None:
+            return []
         rows = self._conn.execute(
-            "SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
+            """SELECT * FROM sessions
+               ORDER BY updated_at DESC, created_at DESC, thread_id DESC LIMIT ?""",
+            (limit,)).fetchall()
         return [dict(r) for r in rows]
 
     def latest(self) -> dict | None:
@@ -114,9 +144,11 @@ class SessionStore:
         return rows[0] if rows else None
 
     def close(self) -> None:
-        try:
-            self._conn.close()
-        except Exception:  # noqa: BLE001
-            pass
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._conn = None
         if self._handle:
             self._handle.close()
