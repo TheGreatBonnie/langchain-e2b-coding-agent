@@ -1,0 +1,122 @@
+"""Durable session storage: SQLite checkpoints + session metadata."""
+from __future__ import annotations
+
+import logging
+import os
+import sqlite3
+import time
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+
+def state_dir() -> Path:
+    override = os.environ.get("CODING_AGENT_HOME")
+    if override:
+        return Path(override)
+    return Path.home() / ".config" / "coding-agent"
+
+
+class CheckpointerHandle:
+    def __init__(self, saver, cm):
+        self.saver = saver
+        self._cm = cm
+
+    def close(self) -> None:
+        try:
+            self._cm.__exit__(None, None, None)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def make_checkpointer(db_path: Path) -> CheckpointerHandle | None:
+    try:
+        from langgraph.checkpoint.sqlite import SqliteSaver
+
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        cm = SqliteSaver.from_conn_string(str(db_path))
+        saver = cm.__enter__()
+        saver.setup()
+        return CheckpointerHandle(saver, cm)
+    except Exception as exc:  # noqa: BLE001 - storage must never block runs
+        logger.warning("checkpointer unavailable, running ephemeral: %s", exc)
+        return None
+
+
+class SessionStore:
+    def __init__(self, db_path: Path):
+        self.db_path = Path(db_path)
+        self._handle = make_checkpointer(self.db_path)
+        self.saver = self._handle.saver if self._handle else None
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute(
+            """CREATE TABLE IF NOT EXISTS sessions (
+                thread_id TEXT PRIMARY KEY, title TEXT, model_alias TEXT,
+                project_name TEXT, sandbox_id TEXT,
+                created_at REAL, updated_at REAL,
+                input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
+                last_error TEXT)"""
+        )
+        self._conn.commit()
+
+    @property
+    def available(self) -> bool:
+        return self._conn is not None
+
+    def create_or_update(self, thread_id, title=None, model_alias=None,
+                         project_name=None, sandbox_id=None) -> None:
+        now = time.time()
+        self._conn.execute(
+            """INSERT INTO sessions (thread_id, title, model_alias, project_name,
+                   sandbox_id, created_at, updated_at, input_tokens, output_tokens)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)
+               ON CONFLICT(thread_id) DO UPDATE SET
+                   title = COALESCE(excluded.title, sessions.title),
+                   model_alias = COALESCE(excluded.model_alias, sessions.model_alias),
+                   project_name = COALESCE(excluded.project_name, sessions.project_name),
+                   sandbox_id = COALESCE(excluded.sandbox_id, sessions.sandbox_id),
+                   updated_at = excluded.updated_at""",
+            (thread_id, title, model_alias, project_name, sandbox_id, now, now),
+        )
+        self._conn.commit()
+
+    def add_tokens(self, thread_id, input_tokens: int, output_tokens: int) -> None:
+        self._conn.execute(
+            """UPDATE sessions SET input_tokens = input_tokens + ?,
+                   output_tokens = output_tokens + ?, updated_at = ?
+               WHERE thread_id = ?""",
+            (int(input_tokens), int(output_tokens), time.time(), thread_id),
+        )
+        self._conn.commit()
+
+    def touch(self, thread_id, last_error=None) -> None:
+        self._conn.execute(
+            """UPDATE sessions SET updated_at = ?,
+                   last_error = COALESCE(?, last_error) WHERE thread_id = ?""",
+            (time.time(), last_error, thread_id),
+        )
+        self._conn.commit()
+
+    def get(self, thread_id) -> dict | None:
+        row = self._conn.execute(
+            "SELECT * FROM sessions WHERE thread_id = ?", (thread_id,)).fetchone()
+        return dict(row) if row else None
+
+    def list_recent(self, limit: int = 20) -> list[dict]:
+        rows = self._conn.execute(
+            "SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def latest(self) -> dict | None:
+        rows = self.list_recent(1)
+        return rows[0] if rows else None
+
+    def close(self) -> None:
+        try:
+            self._conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        if self._handle:
+            self._handle.close()
