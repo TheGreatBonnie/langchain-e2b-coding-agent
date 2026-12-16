@@ -27,6 +27,53 @@ def _demo_factory(task: str):
     ])
 
 
+def _fallback_subagent_specs(config_path: Path) -> list[dict]:
+    """Parse subagents.yaml console-side when coding_agent can't be imported.
+
+    Specs whose declared tools can't be resolved here (researcher needs the
+    web_search callable from coding_agent) are dropped; tool-less reliability
+    roles (planner/tester/reviewer/debugger) still load with their enforced
+    permissions converted to FilesystemPermission rules. Never raises."""
+    try:
+        import yaml
+        from deepagents.middleware.filesystem import FilesystemPermission
+
+        config_path = Path(config_path)
+        if not config_path.exists():
+            return []
+        config = yaml.safe_load(config_path.read_text()) or {}
+        specs = []
+        for name, spec in config.items():
+            declared = spec.get("tools") or []
+            if declared:
+                continue  # unresolved callables: skip (e.g. researcher)
+            entry = {
+                "name": name,
+                "description": spec.get("description", ""),
+                "system_prompt": spec.get("system_prompt", ""),
+                "tools": [],
+            }
+            if "permissions" in spec:
+                entry["permissions"] = [
+                    FilesystemPermission(
+                        operations=list(r.get("operations") or []),
+                        paths=list(r.get("paths") or []),
+                        mode=r.get("mode", "allow"),
+                    )
+                    for r in spec["permissions"]
+                ]
+            if "interrupt_on" in spec:
+                entry["interrupt_on"] = spec["interrupt_on"]
+            if "skills" in spec:
+                entry["skills"] = spec["skills"]
+            if "model" in spec:
+                entry["model"] = spec["model"]
+            specs.append(entry)
+        return specs
+    except Exception:  # noqa: BLE001 - fallback must never be fatal
+        return []
+
+
 def _headless_tools_and_subagents(base, _importer=None, importer=None, import_module=None):
     """Load web_search/subagents from coding_agent if available; never fatal."""
     try:
@@ -37,7 +84,7 @@ def _headless_tools_and_subagents(base, _importer=None, importer=None, import_mo
         return tools, subagents
     except Exception as exc:  # noqa: BLE001 - degrade gracefully without OpenRouter etc.
         logging.warning("coding_agent headless helpers unavailable, continuing without them: %s", exc)
-        return [], []
+        return [], _fallback_subagent_specs(Path(base) / "subagents.yaml")
 
 
 def _default_sandbox_creator(project_selection=None):

@@ -213,6 +213,20 @@ def web_search(query: str, max_results: int = 5) -> dict:
 #  SUBAGENT LOADING
 # ══════════════════════════════════════════════════════════
 
+def _permissions_from_yaml(raw) -> list:
+    """Convert YAML permission dicts to FilesystemPermission rules."""
+    from deepagents.middleware.filesystem import FilesystemPermission
+
+    return [
+        FilesystemPermission(
+            operations=list(rule.get("operations") or []),
+            paths=list(rule.get("paths") or []),
+            mode=rule.get("mode", "allow"),
+        )
+        for rule in (raw or [])
+    ]
+
+
 def load_subagents(config_path: Path) -> list:
     """Load subagent definitions from YAML and wire up tools."""
     # Tools available for subagents to use
@@ -243,6 +257,13 @@ def load_subagents(config_path: Path) -> list:
             subagent["tools"] = [
                 available_tools[t] for t in spec["tools"] if t in available_tools
             ]
+        # Pass through enforcement/routing keys the spec format supports
+        if "permissions" in spec:
+            subagent["permissions"] = _permissions_from_yaml(spec["permissions"])
+        if "interrupt_on" in spec:
+            subagent["interrupt_on"] = spec["interrupt_on"]
+        if "skills" in spec:
+            subagent["skills"] = spec["skills"]
         subagents.append(subagent)
 
     return subagents

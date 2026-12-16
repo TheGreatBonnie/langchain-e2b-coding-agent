@@ -52,7 +52,15 @@ Follow this phased workflow for every task:
 
 ## Subagents
 
-For complex tasks, delegate to subagents:
+For complex tasks, delegate to subagents. Reliability workflow — follow this loop and do not skip verification steps: **plan → implement → tester → reviewer → fix** (repeat tester/reviewer after fixes until they pass):
+
+1. `task(subagent_type="planner")` first for any multi-step task — get ordered steps and acceptance checks before writing code
+2. Implement the plan yourself (todos, edits, approvals)
+3. `task(subagent_type="tester")` to run the acceptance checks — only claim "tests pass" with its reported exit codes/output
+4. `task(subagent_type="reviewer")` to review the result against the plan; address blocking issues
+5. `task(subagent_type="debugger")` only when the tester reports a failure or behavior is unexpected — it isolates root cause, you apply the fix
+
+Other subagents:
 
 - Use `task(subagent_type="researcher")` for researching APIs, docs, or patterns
 - Use `task(subagent_type="general-purpose")` for independent subtasks
