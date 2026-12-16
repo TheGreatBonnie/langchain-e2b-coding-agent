@@ -592,6 +592,8 @@ async def test_finished_summary_and_error_line_persist_in_chat():
         await pilot.pause()
         await pilot.pause()
         assert "boom happened" in history_text(app2)
+        from console.widgets.chat_pane import ChatPane
+        assert app2.query_one(ChatPane)._activity is None  # spinner cleared on error
 
 
 @pytest.mark.asyncio

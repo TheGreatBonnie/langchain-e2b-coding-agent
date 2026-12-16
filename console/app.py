@@ -238,7 +238,9 @@ class OperatorConsole(App):
             elif event.kind == "model":
                 display = f"Model error: {event.message}"
             try:
-                self.query_one(ChatPane).add_error_line(display)
+                chat_pane = self.query_one(ChatPane)
+                chat_pane.add_error_line(display)
+                chat_pane.set_activity(None)
             except Exception:  # noqa: BLE001 - main screen may be unmounted
                 pass
             self.notify(display, severity="error")
