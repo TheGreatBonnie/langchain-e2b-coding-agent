@@ -82,7 +82,7 @@ def test_main_loads_dotenv_before_discovering_models(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_picker_is_centered_and_shrinks_on_narrow_terminals():
+async def test_picker_is_palette_anchored_and_shrinks_on_narrow_terminals():
     from pathlib import Path
 
     specs = discover(ENV)
@@ -99,7 +99,7 @@ async def test_picker_is_centered_and_shrinks_on_narrow_terminals():
         await pilot.pause()
         r = app.screen.query_one("#model-select").region
         assert r.x == (120 - r.width) // 2
-        assert r.y == (40 - r.height) // 2
+        assert r.y == 6  # palette anchor: top padding, not vertical centering
 
     narrow = A()
     async with narrow.run_test(size=(60, 40)) as pilot:
