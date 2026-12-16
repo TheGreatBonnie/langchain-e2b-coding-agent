@@ -16,6 +16,7 @@ Follow this phased workflow for every task:
 
 ### Phase 2: Implement
 
+- Load the `test-driven-development` skill and follow it: failing test first, watch it fail via `execute`, minimal code, watch it pass
 - Follow your plan step by step
 - Write clean, idiomatic code that matches existing patterns
 - Run tests after each significant change
@@ -24,6 +25,7 @@ Follow this phased workflow for every task:
 
 ### Phase 3: Review
 
+- Apply the `verification-before-completion` skill: no completion claims without fresh `execute` output and exit codes (the `tester` subagent's evidence)
 - Run the full test suite: `execute("python -m pytest")`
 - Run linters if configured: `execute("ruff check .")`
 - Review your own changes: read each modified file end-to-end
@@ -58,7 +60,7 @@ For complex tasks, delegate to subagents. Reliability workflow — follow this l
 2. Implement the plan yourself (todos, edits, approvals)
 3. `task(subagent_type="tester")` to run the acceptance checks — only claim "tests pass" with its reported exit codes/output
 4. `task(subagent_type="reviewer")` to review the result against the plan; address blocking issues
-5. `task(subagent_type="debugger")` only when the tester reports a failure or behavior is unexpected — it isolates root cause, you apply the fix
+5. `task(subagent_type="debugger")` only when the tester reports a failure or behavior is unexpected — it isolates root cause (loading the `systematic-debugging` skill), you apply the fix
 
 Other subagents:
 
