@@ -88,3 +88,16 @@ class DiffTrackingBackend:
         if isinstance(old, str):
             self._cache[file_path] = new
         return result
+
+
+# FilesystemMiddleware hides the `execute` tool from the model unless the
+# backend passes isinstance(..., SandboxBackendProtocol) via
+# supports_execution(). This proxy delegates everything via __getattr__ but
+# does not inherit the protocol, so register it as a virtual subclass —
+# without this the live agent silently has no shell tool at all.
+try:
+    from deepagents.backends.protocol import SandboxBackendProtocol as _SandboxProtocol
+
+    _SandboxProtocol.register(DiffTrackingBackend)
+except Exception:  # noqa: BLE001 - protocol shape changed; tests will catch it
+    pass

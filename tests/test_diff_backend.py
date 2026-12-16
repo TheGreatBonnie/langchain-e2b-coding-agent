@@ -237,3 +237,37 @@ async def test_content_lines_starting_plusplus_and_minusminus_count():
     # "+++added"; neither is a header line, so both must be counted.
     assert events[0].added == 1 and events[0].removed == 1
     assert "---gone" in events[0].unified_diff and "+++added" in events[0].unified_diff
+
+
+# --- execute tool registration through the diff proxy ---
+
+def _raw_e2b_backend():
+    from types import SimpleNamespace
+
+    from langchain_e2b import E2BSandbox as E2BBackend
+
+    return E2BBackend(sandbox=SimpleNamespace(sandbox_id="probe"),
+                      workdir="/home/user/projects")
+
+
+def test_wrapped_backend_passes_sandbox_protocol_check():
+    """FilesystemMiddleware filters the execute tool out of every model
+    request unless supports_execution(backend) — an isinstance check against
+    SandboxBackendProtocol. The diff proxy must not break that check
+    (regression: live agent had no shell tool at all)."""
+    from deepagents.backends.protocol import SandboxBackendProtocol
+    from deepagents.middleware.filesystem import supports_execution
+
+    wrapped = DiffTrackingBackend(_raw_e2b_backend(), lambda e: None)
+    assert isinstance(wrapped, SandboxBackendProtocol)
+    assert supports_execution(wrapped) is True
+
+
+def test_graph_with_wrapped_backend_registers_execute_tool():
+    from deepagents import create_deep_agent
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    wrapped = DiffTrackingBackend(_raw_e2b_backend(), lambda e: None)
+    graph = create_deep_agent(
+        model=FakeListChatModel(responses=["ok"]), backend=wrapped, subagents=[])
+    assert "execute" in graph.nodes["tools"].bound.tools_by_name
