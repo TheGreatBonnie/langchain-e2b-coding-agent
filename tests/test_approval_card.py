@@ -19,6 +19,8 @@ def _harness(req):
 
 
 def _static_texts(app):
+    from textual.widgets import RichLog
+
     texts = []
     for w in app.screen.query(Static):
         val = getattr(w, "content", None)
@@ -26,7 +28,16 @@ def _static_texts(app):
             continue
         code = getattr(val, "code", None)  # rich Syntax renderable
         texts.append(code if isinstance(code, str) else str(val))
+    for w in app.screen.query(RichLog):
+        texts.append("\n".join(getattr(line, "text", "") or "" for line in w.lines))
     return texts
+
+
+def _panel_texts(app):
+    from textual.widgets import RichLog
+
+    return ["\n".join(getattr(line, "text", "") or "" for line in w.lines)
+            for w in app.screen.query(".approval-preview") if isinstance(w, RichLog)]
 
 
 def _approve_label(app):
@@ -37,8 +48,8 @@ LONG_CODE = "\n".join([f"line_{i} = {i}" for i in range(30)] + ["def main():", "
 
 
 @pytest.mark.asyncio
-async def test_write_preview_is_syntax_in_bounded_panel():
-    from rich.syntax import Syntax
+async def test_write_preview_full_text_in_bounded_scrollable_panel():
+    from textual.widgets import RichLog
 
     req = ApprovalRequested("i1", [{"name": "write_file", "args": {
         "file_path": "/home/user/projects/wordfreq/wordfreq.py",
@@ -46,18 +57,37 @@ async def test_write_preview_is_syntax_in_bounded_panel():
     app = _harness(req)
     async with app.run_test(size=(80, 24)) as pilot:
         await pilot.pause()
-        panels = list(app.screen.query(".approval-preview"))
+        panels = [w for w in app.screen.query(".approval-preview") if isinstance(w, RichLog)]
         assert len(panels) == 1
-        content = panels[0].content
-        assert isinstance(content, Syntax)
-        assert "line_0" in content.code
-        assert "line_29" not in content.code  # truncated to the preview budget
-        aliases = [a.lower() for a in getattr(content.lexer, "aliases", [])]
-        assert "python" in aliases
-        assert panels[0].region.height <= 16  # bounded, not full-card height
+        joined = _panel_texts(app)[0]
+        assert "line_0" in joined
+        assert "line_29" in joined  # FULL text loaded, not a 20-line sample
+        assert panels[0].virtual_size.height > panels[0].region.height  # scrollable
+        assert panels[0].region.height <= 16  # bounded viewport
         texts = _static_texts(app)
-        assert any("more lines" in t for t in texts)
+        assert any("expand" in t for t in texts)
         assert any("write_file" in t and "📝" in t for t in texts)
+
+
+@pytest.mark.asyncio
+async def test_preview_scrolls_with_arrow_keys_and_expands_with_e():
+    req = ApprovalRequested("i1", [{"name": "write_file", "args": {
+        "file_path": "/home/user/projects/a.py", "content": LONG_CODE}}], [])
+    app = _harness(req)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await pilot.pause()
+        panel = app.screen.query_one(".approval-preview")
+        assert panel.scroll_y == 0
+        await pilot.press("down")
+        await pilot.pause()
+        assert panel.scroll_y > 0
+        collapsed = panel.region.height
+        await pilot.press("e")
+        await pilot.pause()
+        assert panel.region.height > collapsed
+        await pilot.press("e")
+        await pilot.pause()
+        assert panel.region.height == collapsed
 
 
 @pytest.mark.asyncio
@@ -102,7 +132,7 @@ async def test_edit_file_two_preview_panels():
         await pilot.pause()
         panels = list(app.screen.query(".approval-preview"))
         assert len(panels) == 2
-        codes = [getattr(p.content, "code", str(p.content)) for p in panels]
+        codes = _panel_texts(app)
         assert any("UNIQUE_OLD_1" in c for c in codes)
         assert any("UNIQUE_NEW_2" in c for c in codes)
 
@@ -116,7 +146,7 @@ async def test_execute_preview_panel_and_risk_flag():
         await pilot.pause()
         panels = list(app.screen.query(".approval-preview"))
         assert len(panels) == 1
-        assert "rm -rf" in getattr(panels[0].content, "code", "")
+        assert "rm -rf" in _panel_texts(app)[0]
         texts = _static_texts(app)
         assert any("recursive delete" in t for t in texts)
 

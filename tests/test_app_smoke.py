@@ -153,6 +153,9 @@ def _static_texts(app):
                 code = getattr(val, "code", None)  # rich Syntax preview panels
                 texts.append(code if isinstance(code, str) else str(val))
                 break
+    from textual.widgets import RichLog
+    for w in app.screen.query(RichLog):
+        texts.append("\n".join(getattr(line, "text", "") or "" for line in w.lines))
     return texts
 
 

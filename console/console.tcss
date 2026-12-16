@@ -15,7 +15,7 @@ ModalScreen { align: center middle; }
 #approval .action-header { text-style: bold; margin-top: 1; }
 #approval .action-summary { color: $text-muted; }
 #approval .preview-label { color: $text-muted; margin-top: 1; }
-#approval .approval-preview { height: auto; max-height: 14; margin-bottom: 1; padding: 0 1; background: $surface-darken-1; border-left: solid $accent; overflow-y: auto; }
+#approval .approval-preview { height: auto; max-height: 14; margin-bottom: 1; padding: 0 1; background: $surface-darken-1; border-left: solid $accent; }
 #approval .preview-old { border-left: solid $error; }
 #approval .preview-new { border-left: solid $success; }
 #approval .preview-more { color: $text-muted; margin-bottom: 1; }

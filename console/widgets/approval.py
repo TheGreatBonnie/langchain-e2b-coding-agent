@@ -5,7 +5,7 @@ from rich.syntax import Syntax
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Static
+from textual.widgets import Button, Input, RichLog, Static
 
 from console.events import ApprovalRequested
 from console.render import TOOL_ICONS, summarize_args
@@ -26,11 +26,11 @@ _LANG_BY_SUFFIX = {
 }
 
 
-def _truncate_preview(text: str, max_chars: int = 500, max_lines: int = 20) -> tuple[str, int]:
-    """Bound preview text; returns (shown, remaining_line_count)."""
+def _truncate_preview(text: str, max_lines: int = 2000) -> tuple[str, int]:
+    """Bound preview text by line count (full text otherwise scrolls);
+    returns (shown, remaining_line_count)."""
     lines = text.splitlines()
-    shown = "\n".join(lines[:max_lines])[:max_chars]
-    return shown, max(0, len(lines) - max_lines)
+    return "\n".join(lines[:max_lines]), max(0, len(lines) - max_lines)
 
 
 def _language_for(path: str, default: str = "text") -> str:
@@ -60,11 +60,18 @@ class ApprovalScreen(ModalScreen[ApprovalResult]):
     # Focus the button, not the reason Input: otherwise the Input consumes
     # "a"/"d" as text and the screen bindings never fire.
     AUTO_FOCUS = "#approve"
-    BINDINGS = [("a", "approve", "Approve"), ("d", "deny", "Deny"), ("escape", "deny", "Deny")]
+    BINDINGS = [("a", "approve", "Approve"), ("d", "deny", "Deny"), ("escape", "deny", "Deny"),
+                ("down", "scroll_preview(3)", "Scroll preview down"),
+                ("up", "scroll_preview(-3)", "Scroll preview up"),
+                ("pagedown", "scroll_preview(10)", "Page preview down"),
+                ("pageup", "scroll_preview(-10)", "Page preview up"),
+                ("e", "toggle_expand", "Expand preview")]
 
     def __init__(self, request: ApprovalRequested):
         super().__init__()
         self.request = request
+        self._previews: list[tuple[RichLog, str, str]] = []
+        self._expanded = False
 
     def compose(self) -> ComposeResult:
         actions = self.request.actions or [{}]
@@ -88,16 +95,18 @@ class ApprovalScreen(ModalScreen[ApprovalResult]):
                         continue
                     language = "bash" if name == "execute" else _language_for(args.get("file_path", ""))
                     yield Static(f"{label}:", classes="preview-label")
-                    panel = Static(
-                        Syntax(text, language, theme="ansi_dark", word_wrap=False),
+                    panel = RichLog(
                         classes=f"approval-preview preview-{label}",
+                        auto_scroll=False, wrap=False, min_width=1,
                     )
-                    # Static auto-height ignores max-height: size explicitly
-                    # (fit short previews, cap long ones) and scroll the rest.
+                    # RichLog is a real scroll viewport: cap visible rows,
+                    # keep the full (capped-at-2000-lines) text scrollable.
                     panel.styles.height = min(max(1, len(text.splitlines())), 14)
+                    self._previews.append((panel, text, language))
                     yield panel
                     if remaining:
-                        yield Static(f"… ({remaining} more lines)", classes="preview-more")
+                        yield Static(f"… ({remaining} more lines not loaded)",
+                                     classes="preview-more")
                 for flag in risk_flags(name, args):
                     yield Static(f"⚠ risk: {flag}", classes="risk")
             yield Static("Deny reason (optional) — sent to the agent if you deny",
@@ -107,7 +116,26 @@ class ApprovalScreen(ModalScreen[ApprovalResult]):
                 yield Input(placeholder="deny reason (optional)", id="reason")
                 yield Button("Deny (d)", id="deny")
                 yield Button(approve_label, id="approve")
-            yield Static("a approve · d / esc deny", classes="hints")
+            yield Static("a approve · d / esc deny · ↓↑ scroll preview · e expand",
+                         classes="hints")
+
+    def on_mount(self) -> None:
+        for panel, text, language in self._previews:
+            panel.write(Syntax(text, language, theme="ansi_dark", word_wrap=False))
+
+    def action_scroll_preview(self, amount: int = 3) -> None:
+        for panel in self.query(".approval-preview"):
+            try:
+                panel.scroll_relative(y=int(amount), animate=False)
+            except Exception:  # noqa: BLE001 - panel may not grip yet
+                pass
+
+    def action_toggle_expand(self) -> None:
+        self._expanded = not self._expanded
+        expanded_cap = max(14, int(self.size.height * 0.6)) if self._expanded else 14
+        for panel in self.query(".approval-preview"):
+            total = panel.virtual_size.height
+            panel.styles.height = max(1, min(total, expanded_cap))
 
     def action_approve(self) -> None:
         self.dismiss(ApprovalResult(approve=True))
