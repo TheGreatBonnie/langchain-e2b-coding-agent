@@ -116,8 +116,9 @@ class ApprovalScreen(ModalScreen[ApprovalResult]):
                 yield Input(placeholder="deny reason (optional)", id="reason")
                 yield Button("Deny (d)", id="deny")
                 yield Button(approve_label, id="approve")
-            yield Static("a approve · d / esc deny · ↓↑ scroll preview · e expand",
-                         classes="hints")
+            with Horizontal(classes="modal-footer"):
+                yield Static("a approve · d / esc deny · ↓↑ scroll preview · e expand",
+                             classes="hints")
 
     def on_mount(self) -> None:
         for panel, text, language in self._previews:
