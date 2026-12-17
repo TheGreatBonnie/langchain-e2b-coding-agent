@@ -68,6 +68,40 @@ class CheckpointerHandle:
             pass
 
 
+def reconstruct_state(saver, thread_id: str) -> dict:
+    """Rebuild full graph state from a saver's checkpoint lineage.
+
+    LangGraph stores delta checkpoints: later checkpoints' channel_values
+    omit unchanged channels (notably `messages`, which lives in per-step
+    pending writes). Merge oldest→newest: channel values overwrite, then
+    each checkpoint's pending writes apply (messages via the reducer).
+    """
+    if saver is None:
+        return {}
+    try:
+        from langgraph.graph.message import add_messages
+
+        cfg = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
+        tuples = list(saver.list(cfg))
+    except Exception:  # noqa: BLE001 - history is best-effort
+        return {}
+    state: dict = {}
+    for tup in reversed(tuples):
+        state.update(tup.checkpoint.get("channel_values") or {})
+        pinned = {"configurable": {**cfg["configurable"],
+                                   "checkpoint_id": tup.checkpoint.get("id")}}
+        try:
+            full = saver.get_tuple(pinned) or tup
+        except Exception:  # noqa: BLE001
+            full = tup
+        for _task_id, channel, value in (full.pending_writes or []):
+            if channel == "messages":
+                state["messages"] = add_messages(state.get("messages") or [], value)
+            elif not channel.startswith("branch:"):
+                state[channel] = value
+    return state
+
+
 def make_checkpointer(db_path: Path) -> CheckpointerHandle | None:
     cm = None
     entered = False
@@ -161,18 +195,9 @@ class SessionStore:
         self._conn.commit()
 
     def load_history(self, thread_id) -> tuple[list, list]:
-        """(messages, todos) from the latest checkpoint for a thread."""
-        if self.saver is None:
-            return [], []
-        try:
-            tup = self.saver.get_tuple(
-                {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}})
-        except Exception:  # noqa: BLE001 - history is best-effort
-            return [], []
-        if tup is None:
-            return [], []
-        values = tup.checkpoint.get("channel_values") or {}
-        return list(values.get("messages") or []), list(values.get("todos") or [])
+        """(messages, todos) reconstructed from the checkpoint lineage."""
+        state = reconstruct_state(self.saver, thread_id)
+        return list(state.get("messages") or []), list(state.get("todos") or [])
 
     def get(self, thread_id) -> dict | None:
         if self._conn is None:

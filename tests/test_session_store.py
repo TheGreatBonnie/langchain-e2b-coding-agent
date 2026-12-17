@@ -96,3 +96,23 @@ async def test_saver_supports_async_checkpoint_methods(tmp_path):
     assert len(listed) == 1
     await saver.aput_writes(out_cfg, [("ch", "val")], task_id="task-1")
     store.close()
+
+
+def test_load_history_reconstructs_delta_writes(tmp_path):
+    """Real LangGraph checkpoints store messages as pending writes, not in
+    channel_values; load_history must merge channel values + writes across
+    the checkpoint lineage (oldest to newest)."""
+    from langchain_core.messages import HumanMessage
+    from langgraph.checkpoint.base import Checkpoint, CheckpointMetadata
+
+    store = SessionStore(tmp_path / "s.db")
+    cfg = {"configurable": {"thread_id": "t1", "checkpoint_ns": "", "checkpoint_id": "1"}}
+    ckpt = Checkpoint(v=1, id="1", ts="2026-12-17T00:00:00Z", channel_values={},
+                      channel_versions={}, versions_seen={}, updated_channels=[])
+    meta = CheckpointMetadata(source="loop", step=0, writes={}, parents={})
+    store.saver.put(cfg, ckpt, meta, {})
+    store.saver.put_writes(cfg, [("messages", [HumanMessage(content="hi there", id="h1")])],
+                           task_id="task-1")
+    messages, _todos = store.load_history("t1")
+    assert [getattr(m, "content", "") for m in messages] == ["hi there"]
+    store.close()

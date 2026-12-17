@@ -443,12 +443,13 @@ class RealRunner(SessionRunner):
         """Pre-seed dedup from persisted history so a resumed runner does
         not re-emit the whole transcript on its first snapshot."""
         try:
-            tup = self._checkpointer.get_tuple(self._config)
+            from console.session_store import reconstruct_state
+
+            thread_id = str((self._config.get("configurable") or {}).get("thread_id", ""))
+            state = reconstruct_state(self._checkpointer, thread_id)
         except Exception:  # noqa: BLE001 - seeding is best-effort
             return
-        if tup is None:
-            return
-        messages = (tup.checkpoint.get("channel_values") or {}).get("messages") or []
+        messages = state.get("messages") or []
         for msg in messages:
             mid = _field(msg, "id")
             if mid:
