@@ -17,6 +17,45 @@ def state_dir() -> Path:
     return Path.home() / ".config" / "coding-agent"
 
 
+def _async_capable_saver_class():
+    """SqliteSaver + the async checkpoint API the agent graph requires.
+
+    The graph runs on Textual's asyncio loop and calls aget_tuple/aput/...;
+    stock SqliteSaver raises NotImplementedError there. Its sync methods are
+    thread-safe (check_same_thread=False + internal lock), so the async
+    variants simply offload them to a worker thread.
+    """
+    import asyncio
+
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    class AsyncCapableSqliteSaver(SqliteSaver):
+        async def aget_tuple(self, config):
+            return await asyncio.to_thread(self.get_tuple, config)
+
+        async def alist(self, config, *, filter=None, before=None, limit=None):
+            items = await asyncio.to_thread(
+                lambda: list(self.list(config, filter=filter, before=before, limit=limit)))
+            for item in items:
+                yield item
+
+        async def aput(self, config, checkpoint, metadata, new_versions):
+            return await asyncio.to_thread(
+                self.put, config, checkpoint, metadata, new_versions)
+
+        async def aput_writes(self, config, writes, task_id, task_path=""):
+            return await asyncio.to_thread(
+                self.put_writes, config, writes, task_id, task_path)
+
+        async def aget(self, config):
+            return await asyncio.to_thread(self.get, config)
+
+        async def adelete_thread(self, thread_id):
+            return await asyncio.to_thread(self.delete_thread, thread_id)
+
+    return AsyncCapableSqliteSaver
+
+
 class CheckpointerHandle:
     def __init__(self, saver, cm):
         self.saver = saver
@@ -33,10 +72,8 @@ def make_checkpointer(db_path: Path) -> CheckpointerHandle | None:
     cm = None
     entered = False
     try:
-        from langgraph.checkpoint.sqlite import SqliteSaver
-
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        cm = SqliteSaver.from_conn_string(str(db_path))
+        cm = _async_capable_saver_class().from_conn_string(str(db_path))
         saver = cm.__enter__()
         entered = True
         saver.setup()

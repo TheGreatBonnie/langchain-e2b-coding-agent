@@ -1,3 +1,5 @@
+import pytest
+
 from console.session_store import SessionStore, make_checkpointer, state_dir
 
 
@@ -72,4 +74,25 @@ def test_list_recent_tie_breaker(tmp_path):
         "UPDATE sessions SET created_at = 1000.0, updated_at = 1000.0")
     store._conn.commit()
     assert [r["thread_id"] for r in store.list_recent()] == ["tb", "ta"]
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_saver_supports_async_checkpoint_methods(tmp_path):
+    """The agent graph runs on Textual's asyncio loop and calls the saver's
+    async methods (Sync SqliteSaver raises NotImplementedError there)."""
+    from langgraph.checkpoint.base import Checkpoint, CheckpointMetadata
+
+    store = SessionStore(tmp_path / "s.db")
+    saver = store.saver
+    cfg = {"configurable": {"thread_id": "t1", "checkpoint_ns": ""}}
+    ckpt = Checkpoint(v=1, id="1", ts="2026-12-17T00:00:00Z", channel_values={},
+                      channel_versions={}, versions_seen={}, updated_channels=[])
+    meta = CheckpointMetadata(source="loop", step=0, writes={}, parents={})
+    out_cfg = await saver.aput(cfg, ckpt, meta, {})
+    got = await saver.aget_tuple(out_cfg)
+    assert got is not None and got.checkpoint["id"] == "1"
+    listed = [t async for t in saver.alist(cfg)]
+    assert len(listed) == 1
+    await saver.aput_writes(out_cfg, [("ch", "val")], task_id="task-1")
     store.close()
