@@ -734,7 +734,11 @@ class OperatorConsole(App):
         self._refresh_tabs()
 
     def _go_home(self) -> None:
-        """Switch to the home screen (wordmark + prompt) for a fresh session."""
+        """Switch to the home screen (wordmark + prompt) for a fresh session.
+
+        Deferred via call_next: switching screens from inside a click/submit
+        handler deadlocks against the outgoing screen's pump on the live
+        driver (the same hazard _enter_console documents for home->main)."""
         from console.widgets.home import HomeScreen as _HomeScreen
 
         if isinstance(self.screen, _HomeScreen):
@@ -743,7 +747,17 @@ class OperatorConsole(App):
             self._home_screen.query_one("#home-input").text = ""
         except Exception:  # noqa: BLE001 - home may not be mounted yet
             pass
-        self.switch_screen(self._home_screen)
+
+        def _switch() -> None:
+            try:
+                self.switch_screen(self._home_screen)
+            except Exception:  # noqa: BLE001 - already switching/closed
+                pass
+
+        try:
+            self.screen.call_next(_switch)
+        except Exception:  # noqa: BLE001
+            _switch()
 
     def _new_session(self) -> None:
         import uuid
@@ -759,8 +773,8 @@ class OperatorConsole(App):
             except Exception:  # noqa: BLE001
                 unsaved = True
         if unsaved and current in self._open_threads:
-            self._go_home()
             self._refresh_tabs()
+            self._go_home()
             return
         new_id = uuid.uuid4().hex
         if self.session_holder is not None:
@@ -775,9 +789,9 @@ class OperatorConsole(App):
             self.query_one(PlanPane).render_todos([])
         except Exception:  # noqa: BLE001
             pass
-        self._go_home()
         self._refresh_tabs()
         self._refresh_status()
+        self._go_home()
 
     def action_cancel_run(self) -> None:
         self._do_cancel()

@@ -167,3 +167,100 @@ async def test_repeated_plus_reuses_unsaved_tab(tmp_path):
         assert holder["thread_id"] == first_new
         assert len([t for t in app._open_threads]) == 3  # a, b, one new
     store.close()
+
+
+@pytest.mark.asyncio
+async def test_plus_from_main_after_home_start_returns_home(tmp_path):
+    """Live sequence: launch at home -> submit task (switch to main) ->
+    click '+' -> should land on home screen again, responsively."""
+    from textual.widgets import TextArea
+
+    from console.app import OperatorConsole
+    from console.widgets.home import HomeScreen
+    from test_chat_streaming import ENV
+
+    store = SessionStore(tmp_path / "s.db")
+    holder = {"thread_id": "thread-a", "sandbox_id": None}
+    app = OperatorConsole(_factory, env=ENV, start_home=True,
+                          session_store=store, session_holder=holder)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#home-input", TextArea).text = "run ls"
+        await pilot.press("ctrl+enter")
+        await pilot.pause(); await pilot.pause()
+        from console.app import ConsoleScreen
+        assert isinstance(app.screen, ConsoleScreen)
+        await pilot.click("#tab-new")
+        for _ in range(6):
+            await pilot.pause()
+        assert isinstance(app.screen, HomeScreen)
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_after_plus_landing_home_is_typed_and_submittable(tmp_path):
+    from textual.widgets import TextArea
+
+    from console.app import ConsoleScreen, OperatorConsole
+    from console.widgets.home import HomeScreen
+    from test_chat_streaming import ENV
+
+    store = SessionStore(tmp_path / "s.db")
+    holder = {"thread_id": "thread-a", "sandbox_id": None}
+    app = OperatorConsole(_factory, env=ENV, start_home=True,
+                          session_store=store, session_holder=holder)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#home-input", TextArea).text = "run ls"
+        await pilot.press("ctrl+enter")
+        await pilot.pause(); await pilot.pause()
+        assert isinstance(app.screen, ConsoleScreen)
+        await pilot.click("#tab-new")
+        for _ in range(4):
+            await pilot.pause()
+        assert isinstance(app.screen, HomeScreen)
+        # Console must be responsive: typing reaches the home prompt...
+        for ch in "hi":
+            await pilot.press(ch)
+        await pilot.pause()
+        area = app.screen.query_one("#home-input", TextArea)
+        assert "hi" in area.text
+        # ...and submitting from home returns to the main screen.
+        area.text = "second task"
+        await pilot.press("ctrl+enter")
+        for _ in range(4):
+            await pilot.pause()
+        assert isinstance(app.screen, ConsoleScreen)
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_typed_new_from_main_lands_home_and_types(tmp_path):
+    from textual.widgets import TextArea
+
+    from console.app import ConsoleScreen, OperatorConsole
+    from console.widgets.home import HomeScreen
+    from test_chat_streaming import ENV
+
+    store = SessionStore(tmp_path / "s.db")
+    holder = {"thread_id": "thread-a", "sandbox_id": None}
+    app = OperatorConsole(_factory, env=ENV, start_home=True,
+                          session_store=store, session_holder=holder)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#home-input", TextArea).text = "run ls"
+        await pilot.press("ctrl+enter")
+        await pilot.pause(); await pilot.pause()
+        assert isinstance(app.screen, ConsoleScreen)
+        inp = app.query_one("#input")
+        inp.focus()
+        inp.value = "/new"
+        await pilot.press("enter")
+        for _ in range(5):
+            await pilot.pause()
+        assert isinstance(app.screen, HomeScreen)
+        for ch in "ok":
+            await pilot.press(ch)
+        await pilot.pause()
+        assert "ok" in app.screen.query_one("#home-input", TextArea).text
+    store.close()
