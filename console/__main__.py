@@ -87,7 +87,7 @@ def _headless_tools_and_subagents(base, _importer=None, importer=None, import_mo
         return [], _fallback_subagent_specs(Path(base) / "subagents.yaml")
 
 
-def _default_sandbox_creator(project_selection=None):
+def _default_sandbox_creator(project_selection=None, resume_sandbox_id=None):
     from e2b import Sandbox as E2BSandbox
     from langchain_e2b import E2BSandbox as E2BBackend
     from console.sandbox import SandboxSetupError, upload_config, upload_project
@@ -99,6 +99,21 @@ def _default_sandbox_creator(project_selection=None):
     def progress(msg: str) -> None:
         if _show:
             emit_progress(msg)
+
+    if resume_sandbox_id:
+        progress("Resuming sandbox…")
+        try:
+            sandbox = E2BSandbox.connect(resume_sandbox_id, timeout=3600)
+        except Exception as exc:  # noqa: BLE001 - lease falls back to fresh
+            raise SandboxSetupError("connect", str(exc)) from exc
+        progress("Initializing sandbox backend…")
+        try:
+            backend = E2BBackend(sandbox=sandbox, workdir=REMOTE_HOME)
+        except Exception as exc:  # noqa: BLE001
+            raise SandboxSetupError("backend_init", str(exc)) from exc
+        # Resumed sandbox is trusted as-is: no re-upload, no mkdir.
+        progress("Sandbox ready")
+        return sandbox, backend
 
     progress("Creating sandbox…")
     try:
@@ -156,6 +171,8 @@ class _SandboxLease:
         self._sandbox = None
         self._backend = None
         self._pair = None
+        self.resume_sandbox_id: str | None = None
+        self.last_resume_warning: str | None = None
 
     @property
     def sandbox(self):
@@ -167,7 +184,23 @@ class _SandboxLease:
 
     def get_or_create(self):
         if self._pair is None:
-            result = self._creator()
+            try:
+                result = self._creator()
+            except Exception as exc:  # noqa: BLE001 - typed check below
+                from console.sandbox import SandboxSetupError
+
+                if (not isinstance(exc, SandboxSetupError) or exc.stage != "connect"
+                        or not self.resume_sandbox_id):
+                    raise
+                # Paused sandbox is gone or unreachable: record it and retry
+                # once on the fresh-create path (the creator closure reads
+                # resume_sandbox_id late, so clearing it switches behavior).
+                self.last_resume_warning = (
+                    f"Could not resume sandbox {self.resume_sandbox_id}: {exc.message}"
+                    " — starting a fresh sandbox")
+                logging.warning(self.last_resume_warning)
+                self.resume_sandbox_id = None
+                result = self._creator()
             if isinstance(result, (tuple, list)) and len(result) == 2:
                 self._pair = (result[0], result[1])
             else:
@@ -185,6 +218,24 @@ class _SandboxLease:
                 sandbox.kill()
             except Exception as exc:  # noqa: BLE001 - best-effort cleanup
                 logging.warning("Failed to kill sandbox on exit: %s", exc)
+
+    def pause_and_close(self):
+        """Pause (keep memory) so a later session can reconnect by ID;
+        fall back to kill if pause is unsupported or fails."""
+        sandbox = self._sandbox
+        self._sandbox = None
+        self._backend = None
+        self._pair = None
+        if sandbox is None:
+            return
+        try:
+            sandbox.pause(keep_memory=True)
+        except Exception as exc:  # noqa: BLE001 - never leak a running sandbox
+            logging.warning("Failed to pause sandbox, killing instead: %s", exc)
+            try:
+                sandbox.kill()
+            except Exception as kill_exc:  # noqa: BLE001
+                logging.warning("Failed to kill sandbox on exit: %s", kill_exc)
 
 
 def main() -> None:
@@ -245,7 +296,7 @@ def main() -> None:
                 sync_back()
             except Exception as exc:  # noqa: BLE001 - best-effort on exit
                 logging.warning("sync-back on exit failed: %s", exc)
-        lease.close()
+        lease.pause_and_close()
 
 
 def _real_runner(task: str, alias: str, lease=None):  # pragma: no cover - requires E2B credentials

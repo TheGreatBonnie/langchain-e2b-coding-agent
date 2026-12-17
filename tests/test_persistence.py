@@ -60,3 +60,67 @@ async def test_steer_reuses_runner_via_continue_with():
     assert builds == ["first"]            # no rebuild on steer
     assert runner.cancelled is True
     assert len(runner.continued) == 1 and "change direction" in runner.continued[0]
+
+
+def _fake_e2b_modules(monkeypatch, connect_error=None):
+    import sys, types
+    record = {"connect": [], "create": 0, "pause": 0, "kill": 0, "uploads": []}
+    class FakeCommands:
+        @staticmethod
+        def run(_cmd): return None
+    class FakeSandbox:
+        sandbox_id = "sb-fake"
+        commands = FakeCommands
+        @staticmethod
+        def create(timeout=None):
+            record["create"] += 1
+            return FakeSandbox()
+        @staticmethod
+        def connect(sandbox_id, timeout=None):
+            record["connect"].append(sandbox_id)
+            if connect_error: raise RuntimeError(connect_error)
+            return FakeSandbox()
+        def pause(self, keep_memory=True): record["pause"] += 1
+        def kill(self): record["kill"] += 1
+    class FakeBackend:
+        def __init__(self, sandbox=None, workdir=None): pass
+        def upload_files(self, files): record["uploads"].extend(files); return []
+    fake_e2b = types.ModuleType("e2b"); fake_e2b.Sandbox = FakeSandbox
+    pkg = types.ModuleType("langchain_e2b"); pkg.E2BSandbox = FakeBackend
+    monkeypatch.setitem(sys.modules, "e2b", fake_e2b)
+    monkeypatch.setitem(sys.modules, "langchain_e2b", pkg)
+    return record
+
+
+def test_lease_resume_connects_and_skips_uploads(monkeypatch):
+    from console.__main__ import _SandboxLease, _default_sandbox_creator
+    from console.models import ProjectSelection
+    rec = _fake_e2b_modules(monkeypatch)
+    lease = _SandboxLease(creator=lambda: _default_sandbox_creator(
+        project_selection=ProjectSelection(name="calc"), resume_sandbox_id="sb-old"))
+    lease.get_or_create()
+    assert rec["connect"] == ["sb-old"] and rec["create"] == 0
+    assert rec["uploads"] == []
+
+
+def test_lease_resume_connect_failure_falls_back_to_fresh(monkeypatch):
+    from console.__main__ import _SandboxLease, _default_sandbox_creator
+    from console.models import ProjectSelection
+    rec = _fake_e2b_modules(monkeypatch, connect_error="gone")
+    lease = _SandboxLease(creator=lambda: _default_sandbox_creator(
+        project_selection=ProjectSelection(name="calc"),
+        resume_sandbox_id=lease.resume_sandbox_id))
+    lease.resume_sandbox_id = "sb-old"
+    lease.get_or_create()
+    assert rec["connect"] == ["sb-old"]
+    assert rec["create"] == 1
+    assert lease.last_resume_warning
+
+
+def test_pause_and_close_pauses_not_kills(monkeypatch):
+    from console.__main__ import _SandboxLease, _default_sandbox_creator
+    rec = _fake_e2b_modules(monkeypatch)
+    lease = _SandboxLease(creator=lambda: _default_sandbox_creator())
+    lease.get_or_create()
+    lease.pause_and_close()
+    assert rec["pause"] == 1 and rec["kill"] == 0
