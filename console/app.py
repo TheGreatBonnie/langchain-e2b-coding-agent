@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import logging
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -141,6 +142,10 @@ class ConsoleScreen(Screen):
                 self.query_one(ChatPane).add_progress(pending_progress)
             except Exception:  # noqa: BLE001
                 pass
+        try:
+            self.app._refresh_tabs()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 class AgentEventMessage(TMessage):
@@ -749,10 +754,11 @@ class OperatorConsole(App):
             pass
 
         def _switch() -> None:
+            logging.info("session-tabs: switching to home")
             try:
                 self.switch_screen(self._home_screen)
-            except Exception:  # noqa: BLE001 - already switching/closed
-                pass
+            except Exception as exc:  # noqa: BLE001 - already switching/closed
+                logging.warning("session-tabs: switch to home failed: %s", exc)
 
         try:
             self.screen.call_next(_switch)
@@ -762,6 +768,7 @@ class OperatorConsole(App):
     def _new_session(self) -> None:
         import uuid
 
+        logging.info("session-tabs: _new_session entered")
         if self._switch_blocked():
             return
         current = self._session_thread_id
@@ -773,7 +780,6 @@ class OperatorConsole(App):
             except Exception:  # noqa: BLE001
                 unsaved = True
         if unsaved and current in self._open_threads:
-            self._refresh_tabs()
             self._go_home()
             return
         new_id = uuid.uuid4().hex
@@ -789,9 +795,11 @@ class OperatorConsole(App):
             self.query_one(PlanPane).render_todos([])
         except Exception:  # noqa: BLE001
             pass
-        self._refresh_tabs()
-        self._refresh_status()
+        # No tab refresh here: SessionTabs rebuilds via a worker, and
+        # spawning it on a screen that is about to be switched away can
+        # wedge the live driver. ConsoleScreen.on_mount refreshes tabs.
         self._go_home()
+        self._refresh_status()
 
     def action_cancel_run(self) -> None:
         self._do_cancel()
