@@ -249,6 +249,8 @@ def main() -> None:
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--project", default=None,
                         help="only upload this projects/<name> subtree to the sandbox")
+    parser.add_argument("--continue", action="store_true", dest="continue_last",
+                        help="resume the most recent saved session (conversation + paused sandbox)")
     args = parser.parse_args()
     supplied_task = " ".join(args.task) if args.task else ""
     task = supplied_task or "Explore the current codebase and suggest improvements"
@@ -264,13 +266,43 @@ def main() -> None:
     default = DEFAULT_ALIAS if DEFAULT_ALIAS in specs else next(iter(specs), DEFAULT_ALIAS)
     selection = ModelSelection(default)
 
-    lease = _SandboxLease(creator=lambda: _default_sandbox_creator(project_selection=project_selection))
+    lease = _SandboxLease(creator=lambda: _default_sandbox_creator(
+        project_selection=project_selection, resume_sandbox_id=lease.resume_sandbox_id))
     sync_back = None if args.demo else _sandbox_sync_back(lease, project_selection, base)
+
+    import uuid
+    from console.session_store import SessionStore, state_dir
+
+    holder: dict = {"thread_id": uuid.uuid4().hex, "sandbox_id": None}
+    initial_session_title = None
+    session_store = None
+    store = None
+    if not args.demo:
+        try:
+            store = SessionStore(state_dir() / "sessions.db")
+        except Exception as exc:  # noqa: BLE001 - persistence is optional
+            logging.warning("session store unavailable: %s", exc)
+            store = None
+        if store is not None and store.available:
+            session_store = store
+    if args.continue_last and session_store is not None:
+        row = session_store.latest()
+        if row is not None:
+            holder["thread_id"] = row["thread_id"]
+            holder["sandbox_id"] = row.get("sandbox_id")
+            initial_session_title = row.get("title") or row["thread_id"]
+    saver = session_store.saver if session_store is not None else None
+
     if args.demo:
         factory = _demo_factory
     else:
-        def factory(task: str, _lease=lease):
-            return _real_runner(task, selection.alias, lease=_lease)
+        def factory(task: str, _lease=lease, _holder=holder, _saver=saver):
+            if _lease._pair is None:
+                # First sandbox build of this console: resume the holder's
+                # paused sandbox when one is recorded (--continue / /sessions).
+                _lease.resume_sandbox_id = _holder.get("sandbox_id")
+            return _real_runner(task, selection.alias, lease=_lease,
+                                holder=_holder, saver=_saver)
 
     first_run = False
     if not args.demo:
@@ -282,14 +314,19 @@ def main() -> None:
                 sentinel.write_text("1\n")
             except OSError:
                 pass
+    start_home = not args.demo and not (args.continue_last and initial_session_title)
     try:
         OperatorConsole(factory, demo=args.demo, first_run=first_run,
-                        model_selection=selection, initial_task=task,
-                        start_home=not args.demo,
+                        model_selection=selection,
+                        initial_task=task if not initial_session_title else "",
+                        start_home=start_home,
                         initial_task_explicit=bool(supplied_task),
                         project_selection=project_selection,
                         project_names=project_names,
-                        sync_back=sync_back).run()
+                        sync_back=sync_back,
+                        session_store=session_store,
+                        session_holder=holder,
+                        initial_session_title=initial_session_title).run()
     finally:
         if sync_back is not None:
             try:
@@ -297,9 +334,11 @@ def main() -> None:
             except Exception as exc:  # noqa: BLE001 - best-effort on exit
                 logging.warning("sync-back on exit failed: %s", exc)
         lease.pause_and_close()
+        if store is not None:
+            store.close()
 
 
-def _real_runner(task: str, alias: str, lease=None):  # pragma: no cover - requires E2B credentials
+def _real_runner(task: str, alias: str, lease=None, holder=None, saver=None):  # pragma: no cover - requires E2B credentials
     from dotenv import load_dotenv
     from console.runner import RealRunner, build_chat_model
 
@@ -309,13 +348,17 @@ def _real_runner(task: str, alias: str, lease=None):  # pragma: no cover - requi
     if lease is None:
         lease = _SandboxLease()
     sandbox, backend = lease.get_or_create()
+    if getattr(lease, "last_resume_warning", None):
+        emit_progress(lease.last_resume_warning)
     base = Path(__file__).resolve().parent.parent
     tools, subagents = _headless_tools_and_subagents(base)
     runner = RealRunner(model, sandbox, backend,
                         memory=[f"{REMOTE_CONFIG}/AGENTS.md"],
                         skills=[f"{REMOTE_CONFIG}/skills/"],
                         tools=tools,
-                        subagents=subagents)
+                        subagents=subagents,
+                        session_id=(holder or {}).get("thread_id") or "session",
+                        checkpointer=saver)
     runner._task = task
     return runner
 

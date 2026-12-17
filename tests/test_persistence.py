@@ -185,3 +185,53 @@ def test_fmt_tokens_compact():
     assert fmt_tokens(999) == "999"
     assert fmt_tokens(12345) == "12.3k"
     assert fmt_tokens(1_200_000) == "1.2M"
+
+
+def test_real_runner_uses_holder_thread_and_saver(monkeypatch):
+    from console.__main__ import _real_runner
+    captured = {}
+    import console.runner as runner_mod
+    class FakeRunner:
+        def __init__(self, model, sandbox, backend, **kw):
+            captured.update(kw)
+        def __getattr__(self, name):
+            return object()
+    monkeypatch.setattr(runner_mod, "RealRunner", FakeRunner)
+    monkeypatch.setattr(runner_mod, "build_chat_model",
+                        lambda spec, env: object())
+    holder = {"thread_id": "thread-xyz", "sandbox_id": None}
+    class FakeLease:
+        resume_sandbox_id = None
+        last_resume_warning = None
+        def get_or_create(self, *a, **k): return object(), object()
+    monkeypatch.setenv("NEBIUS_API_KEY", "k")
+    monkeypatch.setenv("NEBIUS_MODEL", "m")
+    monkeypatch.setenv("NEBIUS_BASE_URL", "https://x/v1")
+    _real_runner("t", "deepseek-pro", lease=FakeLease(), holder=holder, saver="SAVER")
+    assert captured["session_id"] == "thread-xyz"
+    assert captured["checkpointer"] == "SAVER"
+
+
+def test_continue_flag_resumes_latest_session(monkeypatch, tmp_path):
+    import sys
+    import console.__main__ as entry
+    from console.session_store import SessionStore
+
+    monkeypatch.setenv("CODING_AGENT_HOME", str(tmp_path))
+    store = SessionStore(tmp_path / "sessions.db")
+    store.create_or_update("thread-latest", title="build wordfreq",
+                           sandbox_id="sb-paused")
+    store.close()
+    captured = {}
+    class FakeConsole:
+        def __init__(self, factory, **kwargs):
+            captured.update(kwargs)
+        def run(self):
+            pass
+    monkeypatch.setattr(entry, "OperatorConsole", FakeConsole)
+    monkeypatch.setattr(sys, "argv", ["console", "--continue"])
+    entry.main()
+    assert captured["start_home"] is False
+    assert captured["initial_session_title"] == "build wordfreq"
+    assert captured["session_holder"]["thread_id"] == "thread-latest"
+    assert captured["session_holder"]["sandbox_id"] == "sb-paused"
