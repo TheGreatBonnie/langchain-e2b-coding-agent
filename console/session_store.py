@@ -160,6 +160,20 @@ class SessionStore:
         )
         self._conn.commit()
 
+    def load_history(self, thread_id) -> tuple[list, list]:
+        """(messages, todos) from the latest checkpoint for a thread."""
+        if self.saver is None:
+            return [], []
+        try:
+            tup = self.saver.get_tuple(
+                {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}})
+        except Exception:  # noqa: BLE001 - history is best-effort
+            return [], []
+        if tup is None:
+            return [], []
+        values = tup.checkpoint.get("channel_values") or {}
+        return list(values.get("messages") or []), list(values.get("todos") or [])
+
     def get(self, thread_id) -> dict | None:
         if self._conn is None:
             return None

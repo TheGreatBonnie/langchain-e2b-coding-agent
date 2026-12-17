@@ -297,3 +297,85 @@ async def test_home_new_submit_does_not_crash(tmp_path):
         assert holder["thread_id"] != "thread-a"
         assert isinstance(app.screen, ConsoleScreen)
     store.close()
+
+
+def _seed_checkpoint(store, thread_id, messages, todos=None):
+    from langgraph.checkpoint.base import Checkpoint, CheckpointMetadata
+
+    cfg = {"configurable": {"thread_id": thread_id, "checkpoint_ns": "", "checkpoint_id": "1"}}
+    ckpt = Checkpoint(v=1, id="1", ts="2026-12-17T00:00:00Z",
+                      channel_values={"messages": messages, "todos": todos or []},
+                      channel_versions={}, versions_seen={}, updated_channels=[])
+    meta = CheckpointMetadata(source="loop", step=0, writes={}, parents={})
+    store.saver.put(cfg, ckpt, meta, {})
+
+
+@pytest.mark.asyncio
+async def test_home_pick_replays_checkpoint_history(tmp_path):
+    from textual.widgets import TextArea
+
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from console.app import ConsoleScreen, OperatorConsole
+    from console.events import AgentFinished, AgentStarted
+    from console.runner import ScriptedRunner
+    from console.session_store import SessionStore
+    from test_chat_streaming import ENV, history_text
+
+    store = SessionStore(tmp_path / "s.db")
+    store.create_or_update("thread-old", title="build wordfreq", sandbox_id="sb-old")
+    _seed_checkpoint(store, "thread-old", [
+        HumanMessage(content="build a wordfreq cli", id="h1"),
+        AIMessage(content="I will build it with tests", id="a1"),
+    ], todos=[{"content": "Write CLI", "status": "in_progress"}])
+    holder = {"thread_id": "thread-new", "sandbox_id": None}
+    def factory(task):
+        return ScriptedRunner([AgentStarted("s", task, "m"), AgentFinished("done")])
+    app = OperatorConsole(factory, env=ENV, start_home=True,
+                          session_store=store, session_holder=holder)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#home-input", TextArea).text = "/sessions"
+        await pilot.press("ctrl+enter")
+        await pilot.pause(); await pilot.pause()
+        await pilot.press("enter")
+        for _ in range(5):
+            await pilot.pause()
+        assert isinstance(app.screen, ConsoleScreen)
+        text = history_text(app)
+        assert "build a wordfreq cli" in text
+        assert "I will build it with tests" in text
+        assert app.controller.todos == [{"content": "Write CLI", "status": "in_progress"}]
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_runner_seed_seen_skips_history_on_next_turn(tmp_path):
+    from langchain_core.messages import AIMessage
+
+    from console.events import Message
+    from console.runner import RealRunner
+    from console.session_store import SessionStore
+
+    store = SessionStore(tmp_path / "s.db")
+    _seed_checkpoint(store, "t-seed", [AIMessage(content="old reply", id="m1")])
+
+    class FakeBackend:
+        async def aread(self, *a, **k): ...
+
+    class FakeGraph:
+        async def astream(self, _input, **kwargs):
+            yield {"messages": [
+                AIMessage(content="old reply", id="m1"),
+                AIMessage(content="fresh reply", id="m2"),
+            ]}
+
+    runner = RealRunner(model="fake", sandbox=object(), backend=FakeBackend(),
+                        build_graph=False, session_id="t-seed",
+                        checkpointer=store.saver)
+    runner._graph = FakeGraph()
+    runner._task = "again"
+    events = [e async for e in runner.continue_with("again please")]
+    texts = [e.text for e in events if isinstance(e, Message)]
+    assert texts == ["fresh reply"]  # history seeded into _seen, not re-emitted
+    store.close()

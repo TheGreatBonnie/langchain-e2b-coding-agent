@@ -89,6 +89,11 @@ class ChatPane(VerticalScroll):
         if self.is_mounted:
             self.scroll_home(animate=False)
 
+    def clear_history(self) -> None:
+        self._log().clear()
+        self._reset_stream()
+        self._welcomed = True
+
     def add_user_message(self, text: str) -> None:
         """Render the operator's query as a padded block (accent bar + fill)."""
         self._tool_error_counts.clear()

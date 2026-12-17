@@ -250,13 +250,14 @@ class RealRunner(SessionRunner):
         self._last_delta_emit: dict[str, float] = {}
         self._diff_queue: list[AgentEvent] = []
         self._usage: dict[str, int] = {"input": 0, "output": 0}
+        self._checkpointer = checkpointer or InMemorySaver()
         self.backend = DiffTrackingBackend(backend, self._handle_diff)
         self._graph = None
         if build_graph:
             self._graph = create_deep_agent(
                 model=model, memory=memory, skills=skills, tools=tools or [],
                 subagents=subagents or [], backend=self.backend,
-                interrupt_on=GATED_TOOLS, checkpointer=checkpointer or InMemorySaver(),
+                interrupt_on=GATED_TOOLS, checkpointer=self._checkpointer,
             )
 
     def _handle_diff(self, event: DiffProduced) -> None:
@@ -436,6 +437,32 @@ class RealRunner(SessionRunner):
         self._last_tool_error = ""
         self._saw_text = False
         self._usage = {"input": 0, "output": 0}
+        self._seed_seen_from_checkpoint()
+
+    def _seed_seen_from_checkpoint(self) -> None:
+        """Pre-seed dedup from persisted history so a resumed runner does
+        not re-emit the whole transcript on its first snapshot."""
+        try:
+            tup = self._checkpointer.get_tuple(self._config)
+        except Exception:  # noqa: BLE001 - seeding is best-effort
+            return
+        if tup is None:
+            return
+        messages = (tup.checkpoint.get("channel_values") or {}).get("messages") or []
+        for msg in messages:
+            mid = _field(msg, "id")
+            if mid:
+                self._seen.add(mid)
+            for tc in _field(msg, "tool_calls") or []:
+                tc_id = str(_field(tc, "id", "") or "")
+                if not tc_id:
+                    continue
+                name = str(_field(tc, "name", "") or "")
+                if name:
+                    self._tool_names[tc_id] = name
+                args = _field(tc, "args", {}) or {}
+                if isinstance(args, dict) and args.get("file_path"):
+                    self._tool_paths[tc_id] = str(args["file_path"])
 
     async def _run_turn(self, graph_input) -> AsyncIterator[AgentEvent]:
         yield AgentStarted(session_id=self._session_id, task=self._task, model=str(self._model_name),

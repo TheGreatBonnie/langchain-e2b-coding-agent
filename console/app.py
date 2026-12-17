@@ -111,6 +111,15 @@ class ConsoleScreen(Screen):
                 self.app.action_submit_task(pane)
             else:
                 pane.focus()
+        pending_replay = getattr(self.app, "_pending_replay", None)
+        if pending_replay:
+            self.app._pending_replay = None
+            try:
+                chat = self.query_one(ChatPane)
+                chat.clear_history()
+                self.app._replay_into(chat, pending_replay)
+            except Exception:  # noqa: BLE001
+                pass
         pending_progress = getattr(self.app, "_pending_progress", None)
         if pending_progress:
             self.app._pending_progress = None
@@ -180,6 +189,7 @@ class OperatorConsole(App):
         self._session_tokens = 0
         self._suggest_suppress: str | None = None
         self._pending_progress: str | None = None
+        self._pending_replay: str | None = None
         self.start_home = start_home
         self._via_home = False
         self._pending_home_task: str | None = None
@@ -268,6 +278,10 @@ class OperatorConsole(App):
         if self.initial_session_title:
             q(ChatPane).add_progress(
                 f"Resumed session: {self.initial_session_title}")
+            try:
+                self._replay_into(q(ChatPane), self._session_thread_id)
+            except Exception:  # noqa: BLE001 - history is best-effort
+                pass
         checks = [c for c in check_env(self.env) if c.label == "E2B_API_KEY"] + check_models(self.env)
         self.preflight_checks = checks
         self.missing_checks = [c for c in checks if not c.ok]
@@ -552,6 +566,47 @@ class OperatorConsole(App):
             return
         self.push_screen(SessionSelectScreen(rows), self._on_session_picked)
 
+    def _replay_into(self, chat, thread_id: str) -> None:
+        """Render checkpoint history (messages + todos) into the chat."""
+        if self.session_store is None:
+            return
+        from console.events import PlanUpdated as _PlanUpdated
+        from console.runner import _content_text, _messages_to_events
+
+        messages, todos = self.session_store.load_history(thread_id)
+        seen: set[str] = set()
+        names: dict[str, str] = {}
+        paths: dict[str, str] = {}
+        for msg in messages:
+            get = (lambda k: msg.get(k)) if isinstance(msg, dict) else (
+                lambda k: getattr(msg, k, None))
+            mid = get("id")
+            if mid and mid in seen:
+                continue
+            role = get("type") or "ai"
+            if role in ("human", "user"):
+                if mid:
+                    seen.add(mid)
+                text = _content_text(get("content"))
+                if text.strip():
+                    chat.add_user_message(text)
+                continue
+            for event in _messages_to_events([msg], seen, names, paths):
+                self.controller._apply(event)
+                if isinstance(event, Message):
+                    chat.add_event(event)
+                elif isinstance(event, ToolCallStarted):
+                    chat.add_tool_started(event)
+                elif isinstance(event, ToolCallResult):
+                    chat.add_tool_result(event)
+        if todos:
+            self.controller._apply(_PlanUpdated(todos=list(todos)))
+            self._last_plan_key = repr(todos)
+            try:
+                self.query_one(PlanPane).render_todos(list(todos))
+            except Exception:  # noqa: BLE001
+                pass
+
     def _on_session_picked(self, thread_id: str | None) -> None:
         if not thread_id or self.session_store is None:
             return
@@ -577,6 +632,14 @@ class OperatorConsole(App):
                                 + int(row.get("output_tokens") or 0))
         from console.widgets.home import HomeScreen as _HomeScreen
 
+        # Replay checkpoint history: clear + render now when the main
+        # screen is mounted, otherwise queue for ConsoleScreen.on_mount.
+        try:
+            chat = self.query_one(ChatPane)
+            chat.clear_history()
+            self._replay_into(chat, row["thread_id"])
+        except Exception:  # noqa: BLE001 - main screen still mounting
+            self._pending_replay = row["thread_id"]
         if isinstance(self.screen, _HomeScreen):
             self._enter_console("")
         try:
