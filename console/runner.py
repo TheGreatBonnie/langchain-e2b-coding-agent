@@ -117,7 +117,8 @@ def _first_line(text: str, limit: int = 120) -> str:
 
 def _messages_to_events(messages, seen_ids: set[str],
                         tool_names: dict[str, str] | None = None,
-                        tool_paths: dict[str, str] | None = None) -> list[AgentEvent]:
+                        tool_paths: dict[str, str] | None = None,
+                        usage: dict[str, int] | None = None) -> list[AgentEvent]:
     """Normalize individual messages (values snapshots and updates alike).
 
     Tool failures are derived from every signal available: message status,
@@ -144,6 +145,13 @@ def _messages_to_events(messages, seen_ids: set[str],
         text = _content_text(_field(msg, "content"))
         if role in ("ai", "assistant") and text.strip():
             events.append(Message(role="assistant", text=text, id=mid))
+        if usage is not None and role in ("ai", "assistant"):
+            # Only complete messages reach here (seen-dedup guarantees once);
+            # streaming chunks never pass through this normalizer.
+            meta = _field(msg, "usage_metadata")
+            if isinstance(meta, dict):
+                usage["input"] = usage.get("input", 0) + int(meta.get("input_tokens") or 0)
+                usage["output"] = usage.get("output", 0) + int(meta.get("output_tokens") or 0)
         tool_calls = _field(msg, "tool_calls") or []
         for tc in tool_calls:
             name = _field(tc, "name", "unknown") or "unknown"
@@ -203,9 +211,10 @@ def _interrupt_events(interrupts) -> list[ApprovalRequested]:
 
 def _snapshot_to_events(snapshot: dict, seen_ids: set[str],
                         tool_names: dict[str, str] | None = None,
-                        tool_paths: dict[str, str] | None = None) -> list[AgentEvent]:
+                        tool_paths: dict[str, str] | None = None,
+                        usage: dict[str, int] | None = None) -> list[AgentEvent]:
     """Normalize one LangGraph state snapshot into AgentEvents (dedup by message id)."""
-    events = _messages_to_events(snapshot.get("messages", []), seen_ids, tool_names, tool_paths)
+    events = _messages_to_events(snapshot.get("messages", []), seen_ids, tool_names, tool_paths, usage=usage)
 
     todos = snapshot.get("todos")
     if todos:
@@ -219,7 +228,8 @@ class RealRunner(SessionRunner):
     """Bridges create_deep_agent + E2B to the AgentEvent stream."""
 
     def __init__(self, model, sandbox, backend, *, memory=None, skills=None,
-                 tools=None, subagents=None, session_id: str = "session", build_graph: bool = True):
+                 tools=None, subagents=None, session_id: str = "session", build_graph: bool = True,
+                 checkpointer=None):
         from deepagents import create_deep_agent
         self._sandbox = sandbox
         self._session_id = session_id
@@ -239,13 +249,14 @@ class RealRunner(SessionRunner):
         self._pending_delta: dict[str, str] = {}
         self._last_delta_emit: dict[str, float] = {}
         self._diff_queue: list[AgentEvent] = []
+        self._usage: dict[str, int] = {"input": 0, "output": 0}
         self.backend = DiffTrackingBackend(backend, self._handle_diff)
         self._graph = None
         if build_graph:
             self._graph = create_deep_agent(
                 model=model, memory=memory, skills=skills, tools=tools or [],
                 subagents=subagents or [], backend=self.backend,
-                interrupt_on=GATED_TOOLS, checkpointer=InMemorySaver(),
+                interrupt_on=GATED_TOOLS, checkpointer=checkpointer or InMemorySaver(),
             )
 
     def _handle_diff(self, event: DiffProduced) -> None:
@@ -359,7 +370,7 @@ class RealRunner(SessionRunner):
                     # never as text. Shared _seen dedups against the same
                     # message arriving via updates/values.
                     async for e in self._emit_all(
-                            _messages_to_events([chunk], self._seen, self._tool_names, self._tool_paths)):
+                            _messages_to_events([chunk], self._seen, self._tool_names, self._tool_paths, usage=self._usage)):
                         yield e
                     continue
                 for delta in self._delta_for_chunk(chunk, ns):
@@ -389,7 +400,7 @@ class RealRunner(SessionRunner):
                                 upd_todos = inner.get("todos")
                         if upd_msgs:
                             upd_events.extend(_messages_to_events(
-                                upd_msgs, self._seen, self._tool_names, self._tool_paths))
+                                upd_msgs, self._seen, self._tool_names, self._tool_paths, usage=self._usage))
                         if upd_todos:
                             upd_events.append(PlanUpdated(todos=list(upd_todos)))
                 # Interrupts surface in updates chunks in v2 streaming
@@ -403,7 +414,7 @@ class RealRunner(SessionRunner):
                 if interrupts:
                     return
                 continue
-            evts = _snapshot_to_events(payload, self._seen, self._tool_names, self._tool_paths)
+            evts = _snapshot_to_events(payload, self._seen, self._tool_names, self._tool_paths, usage=self._usage)
             interrupted = any(isinstance(e, ApprovalRequested) for e in evts)
             async for e in self._emit_all(evts):
                 yield e
@@ -414,7 +425,8 @@ class RealRunner(SessionRunner):
                 text="",
                 reason="completed" if self._saw_text else "stopped_no_message",
                 tool_error_count=self._tool_error_count,
-                last_error=self._last_tool_error)
+                last_error=self._last_tool_error,
+                input_tokens=self._usage["input"], output_tokens=self._usage["output"])
 
     def _begin_turn(self) -> None:
         """Reset per-turn counters/flags (session state — seen ids, tool
@@ -423,6 +435,7 @@ class RealRunner(SessionRunner):
         self._tool_error_count = 0
         self._last_tool_error = ""
         self._saw_text = False
+        self._usage = {"input": 0, "output": 0}
 
     async def _run_turn(self, graph_input) -> AsyncIterator[AgentEvent]:
         yield AgentStarted(session_id=self._session_id, task=self._task, model=str(self._model_name),

@@ -99,6 +99,8 @@ class AgentFinished(AgentEvent):
     reason: str = ""
     tool_error_count: int = 0
     last_error: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 @dataclass(frozen=True)
