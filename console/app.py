@@ -733,10 +733,34 @@ class OperatorConsole(App):
         self._switch_session(target)
         self._refresh_tabs()
 
+    def _go_home(self) -> None:
+        """Switch to the home screen (wordmark + prompt) for a fresh session."""
+        from console.widgets.home import HomeScreen as _HomeScreen
+
+        if isinstance(self.screen, _HomeScreen):
+            return
+        try:
+            self._home_screen.query_one("#home-input").text = ""
+        except Exception:  # noqa: BLE001 - home may not be mounted yet
+            pass
+        self.switch_screen(self._home_screen)
+
     def _new_session(self) -> None:
         import uuid
 
         if self._switch_blocked():
+            return
+        current = self._session_thread_id
+        # Reuse an unsaved empty tab instead of piling up "New session" tabs.
+        unsaved = True
+        if self.session_store is not None:
+            try:
+                unsaved = self.session_store.get(current) is None
+            except Exception:  # noqa: BLE001
+                unsaved = True
+        if unsaved and current in self._open_threads:
+            self._go_home()
+            self._refresh_tabs()
             return
         new_id = uuid.uuid4().hex
         if self.session_holder is not None:
@@ -751,12 +775,7 @@ class OperatorConsole(App):
             self.query_one(PlanPane).render_todos([])
         except Exception:  # noqa: BLE001
             pass
-        try:
-            chat = self.query_one(ChatPane)
-            chat.clear_history()
-            chat.show_welcome({"checks": self.preflight_checks, "examples": EXAMPLES})
-        except Exception:  # noqa: BLE001 - main screen may be unmounted; mount shows welcome
-            pass
+        self._go_home()
         self._refresh_tabs()
         self._refresh_status()
 

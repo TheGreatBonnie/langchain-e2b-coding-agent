@@ -166,8 +166,8 @@ class HomeScreen(Screen):
             self.app._open_sessions()
             return
         if cmd.kind == "new":
+            # _new_session lands on the home screen (already here): just reset.
             self.app._new_session()
-            self.app._enter_console("")
             return
         self.app._enter_console(text)
 

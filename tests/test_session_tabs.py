@@ -93,7 +93,8 @@ async def test_plus_tab_creates_new_active_tab(tmp_path):
         await pilot.click("#tab-new")
         await pilot.pause(); await pilot.pause()
         assert holder["thread_id"] != before
-        assert "Welcome" in history_text(app)
+        from console.widgets.home import HomeScreen
+        assert isinstance(app.screen, HomeScreen)
     store.close()
 
 
@@ -146,4 +147,23 @@ async def test_ctrl_w_closes_tab_view_not_session(tmp_path):
         assert holder["thread_id"] == "thread-a"
         assert store.get("thread-b") is not None  # row survives closing the view
         assert len(app.query("#tab-thread-b")) == 0
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_repeated_plus_reuses_unsaved_tab(tmp_path):
+    """Clicking + twice must not pile up empty 'New session' tabs."""
+    app, store, holder = _two_session_app(tmp_path)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        await pilot.click("#tab-new")
+        await pilot.pause(); await pilot.pause()
+        first_new = holder["thread_id"]
+        # Back on main sync-free: second + via /new command
+        from console.app import ConsoleScreen
+        assert not isinstance(app.screen, ConsoleScreen)  # on home now
+        app._new_session()
+        await pilot.pause()
+        assert holder["thread_id"] == first_new
+        assert len([t for t in app._open_threads]) == 3  # a, b, one new
     store.close()

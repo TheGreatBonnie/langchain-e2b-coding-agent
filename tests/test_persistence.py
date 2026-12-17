@@ -295,7 +295,8 @@ async def test_home_new_submit_does_not_crash(tmp_path):
         for _ in range(5):
             await pilot.pause()
         assert holder["thread_id"] != "thread-a"
-        assert isinstance(app.screen, ConsoleScreen)
+        from console.widgets.home import HomeScreen
+        assert isinstance(app.screen, HomeScreen)  # /new lands on home, not welcome card
     store.close()
 
 
