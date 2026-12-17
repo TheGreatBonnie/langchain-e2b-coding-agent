@@ -235,3 +235,65 @@ def test_continue_flag_resumes_latest_session(monkeypatch, tmp_path):
     assert captured["initial_session_title"] == "build wordfreq"
     assert captured["session_holder"]["thread_id"] == "thread-latest"
     assert captured["session_holder"]["sandbox_id"] == "sb-paused"
+
+
+@pytest.mark.asyncio
+async def test_home_sessions_pick_resumes_without_crash(tmp_path):
+    """Regression: picking a session from home crashed with NoMatches
+    (StatusBar) because _refresh_status ran before ConsoleScreen mounted."""
+    from textual.widgets import TextArea
+
+    from console.app import ConsoleScreen, OperatorConsole
+    from console.events import AgentFinished, AgentStarted
+    from console.runner import ScriptedRunner
+    from console.session_store import SessionStore
+    from test_chat_streaming import ENV, history_text
+
+    store = SessionStore(tmp_path / "s.db")
+    store.create_or_update("thread-old", title="build wordfreq",
+                           sandbox_id="sb-old")
+    holder = {"thread_id": "thread-new", "sandbox_id": None}
+    def factory(task):
+        return ScriptedRunner([AgentStarted("s", task, "m"), AgentFinished("done")])
+    app = OperatorConsole(factory, env=ENV, start_home=True,
+                          session_store=store, session_holder=holder)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#home-input", TextArea).text = "/sessions"
+        await pilot.press("ctrl+enter")
+        await pilot.pause(); await pilot.pause()
+        await pilot.press("enter")
+        for _ in range(5):
+            await pilot.pause()
+        assert holder["thread_id"] == "thread-old"
+        assert holder["sandbox_id"] == "sb-old"
+        assert isinstance(app.screen, ConsoleScreen)
+        assert "Resumed session: build wordfreq" in history_text(app)
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_home_new_submit_does_not_crash(tmp_path):
+    from textual.widgets import TextArea
+
+    from console.app import ConsoleScreen, OperatorConsole
+    from console.events import AgentFinished, AgentStarted
+    from console.runner import ScriptedRunner
+    from console.session_store import SessionStore
+    from test_chat_streaming import ENV
+
+    store = SessionStore(tmp_path / "s.db")
+    holder = {"thread_id": "thread-a", "sandbox_id": None}
+    def factory(task):
+        return ScriptedRunner([AgentStarted("s", task, "m"), AgentFinished("done")])
+    app = OperatorConsole(factory, env=ENV, start_home=True,
+                          session_store=store, session_holder=holder)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#home-input", TextArea).text = "/new"
+        await pilot.press("ctrl+enter")
+        for _ in range(5):
+            await pilot.pause()
+        assert holder["thread_id"] != "thread-a"
+        assert isinstance(app.screen, ConsoleScreen)
+    store.close()

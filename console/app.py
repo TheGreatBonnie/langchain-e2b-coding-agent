@@ -111,6 +111,13 @@ class ConsoleScreen(Screen):
                 self.app.action_submit_task(pane)
             else:
                 pane.focus()
+        pending_progress = getattr(self.app, "_pending_progress", None)
+        if pending_progress:
+            self.app._pending_progress = None
+            try:
+                self.query_one(ChatPane).add_progress(pending_progress)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 class AgentEventMessage(TMessage):
@@ -172,6 +179,7 @@ class OperatorConsole(App):
         self.initial_session_title = initial_session_title
         self._session_tokens = 0
         self._suggest_suppress: str | None = None
+        self._pending_progress: str | None = None
         self.start_home = start_home
         self._via_home = False
         self._pending_home_task: str | None = None
@@ -251,7 +259,8 @@ class OperatorConsole(App):
             return
         self._main_setup_done = True
         q = (screen or self).query_one
-        q(StatusBar).update_status(AgentStatus.IDLE, self.current_alias, self.sandbox_id, 0, 0)
+        q(StatusBar).update_status(AgentStatus.IDLE, self.current_alias, self.sandbox_id, 0, 0,
+                                   session_tokens=self._session_tokens)
         try:
             q("#prompt-model", Static).update(f"console · {self.current_alias}")
         except Exception:  # noqa: BLE001 - prompt box always exists on main layout
@@ -573,8 +582,8 @@ class OperatorConsole(App):
         try:
             self.query_one(ChatPane).add_progress(
                 f"Resumed session: {row.get('title') or thread_id}")
-        except Exception:  # noqa: BLE001 - main screen still mounting
-            pass
+        except Exception:  # noqa: BLE001 - main screen still mounting: queue it
+            self._pending_progress = f"Resumed session: {row.get('title') or thread_id}"
         self._refresh_status()
 
     def _new_session(self) -> None:
@@ -592,8 +601,8 @@ class OperatorConsole(App):
             pass
         try:
             self.query_one(ChatPane).add_progress("New session")
-        except Exception:  # noqa: BLE001 - main screen may be unmounted
-            pass
+        except Exception:  # noqa: BLE001 - main screen may be unmounted: queue it
+            self._pending_progress = "New session"
         self._refresh_status()
 
     def action_cancel_run(self) -> None:
@@ -635,11 +644,14 @@ class OperatorConsole(App):
 
     def _refresh_status(self) -> None:
         done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
-        self.query_one(StatusBar).update_status(
-            self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos),
-            elapsed_s=(time.monotonic() - self._run_started_at) if self._run_started_at else None,
-            error_count=self.controller.tool_error_count,
-            session_tokens=self._session_tokens)
+        try:
+            self.query_one(StatusBar).update_status(
+                self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos),
+                elapsed_s=(time.monotonic() - self._run_started_at) if self._run_started_at else None,
+                error_count=self.controller.tool_error_count,
+                session_tokens=self._session_tokens)
+        except Exception:  # noqa: BLE001 - main screen may be unmounted (home active)
+            pass
         try:
             self.query_one("#prompt-model", Static).update(f"console · {self.current_alias}")
         except Exception:  # noqa: BLE001 - main screen may be unmounted (home active)
