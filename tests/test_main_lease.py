@@ -91,7 +91,7 @@ def test_importing_main_does_not_load_heavy_modules():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_main_kills_lease_on_exit(monkeypatch):
+def test_main_pauses_lease_on_exit(monkeypatch):
     closed = {"n": 0}
 
     class FakeLease:
@@ -101,7 +101,7 @@ def test_main_kills_lease_on_exit(monkeypatch):
         def get_or_create(self):
             raise AssertionError("demo should not create sandbox")
 
-        def close(self):
+        def pause_and_close(self):
             closed["n"] += 1
 
     class FakeConsole:
