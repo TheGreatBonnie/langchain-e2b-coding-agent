@@ -193,7 +193,7 @@ class HomeScreen(Screen):
             value, sorted(models), model_descriptions=descs,
             project_names=getattr(self.app, "project_names", []) or []))
 
-    def _complete_home_suggestion(self) -> bool:
+    def _complete_home_suggestion(self, submit_on_enter: bool = False) -> bool:
         widget = self._home_suggest_widget()
         if widget is None or not widget.is_visible:
             return False
@@ -211,6 +211,10 @@ class HomeScreen(Screen):
             pass
         self._home_suggest_suppress = insert
         widget.hide()
+        if submit_on_enter:
+            # Enter executes (bare /model opens its picker via _submit_text's
+            # parse; /model <alias> applies directly). _submit_text strips.
+            self._submit_text(insert)
         return True
 
     def action_suggest_down(self) -> None:
@@ -253,7 +257,7 @@ class HomeScreen(Screen):
         self.action_cancel()
 
     def action_submit_home(self) -> None:
-        if self._complete_home_suggestion():
+        if self._complete_home_suggestion(submit_on_enter=True):
             return
         self._submit_text(self.query_one("#home-input", TextArea).text)
 

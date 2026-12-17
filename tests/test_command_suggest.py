@@ -66,7 +66,10 @@ async def test_main_prompt_suggestions_complete_without_submitting():
 @pytest.mark.asyncio
 async def test_main_prompt_arg_completion_for_model():
     builds = []
-    app = OperatorConsole(_factory_factory(builds), env=ENV)
+    env = {**ENV,
+           "NEBIUS_DEEPSEEK_FLASH_MODEL": "deepseek-ai/DeepSeek-V4.1-Flash",
+           "NEBIUS_DEEPSEEK_FLASH_BASE_URL": "https://api.tokenfactory.us-north1.nebius.com/v1"}
+    app = OperatorConsole(_factory_factory(builds), env=env)
     async with app.run_test(size=(110, 35)) as pilot:
         await pilot.pause()
         inp = app.query_one("#input")
@@ -79,10 +82,12 @@ async def test_main_prompt_arg_completion_for_model():
         for key in ("d", "e", "e"):
             await pilot.press(key)
         await pilot.pause()
-        await pilot.press("down")
         await pilot.press("enter")
         await pilot.pause()
-        assert inp.value.startswith("/model deepseek-pro")
+        # Enter executes the completed arg command (applies the alias),
+        # it does not merely fill the input.
+        assert app.current_alias == "deepseek-flash"
+        assert inp.value == ""
         assert builds == []
 
 
@@ -101,4 +106,42 @@ async def test_home_prompt_suggestions_complete():
         await pilot.press("tab")
         await pilot.pause()
         assert area.text == "/sessions"
+        assert builds == []
+
+
+@pytest.mark.asyncio
+async def test_main_enter_on_command_opens_its_picker():
+    from console.widgets.model_select import ModelSelectScreen
+
+    builds = []
+    app = OperatorConsole(_factory_factory(builds), env=ENV)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        inp = app.query_one("#input")
+        inp.focus()
+        for key in ("/", "m", "o"):
+            await pilot.press(key)
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectScreen)
+        assert builds == []
+
+
+@pytest.mark.asyncio
+async def test_home_enter_on_command_opens_its_picker():
+    from console.widgets.model_select import ModelSelectScreen
+
+    builds = []
+    app = OperatorConsole(_factory_factory(builds), env=ENV, start_home=True)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        for key in ("/", "m", "o"):
+            await pilot.press(key)
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.pause()
+        assert isinstance(app.screen, ModelSelectScreen)
         assert builds == []

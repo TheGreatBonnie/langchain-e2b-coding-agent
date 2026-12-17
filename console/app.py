@@ -83,7 +83,7 @@ class ConsoleScreen(Screen):
                 pass
 
     def action_suggest_enter(self) -> None:
-        if not self.app._complete_main_suggestion():
+        if not self.app._complete_main_suggestion(submit_on_enter=True):
             self.app.action_submit_task()
 
     def action_suggest_escape(self) -> None:
@@ -428,7 +428,7 @@ class OperatorConsole(App):
         widget.show(commands.command_suggestions(
             value, aliases, model_descriptions=descs, project_names=projects))
 
-    def _complete_main_suggestion(self) -> bool:
+    def _complete_main_suggestion(self, submit_on_enter: bool = False) -> bool:
         widget = self._main_suggest_widget()
         if widget is None or not widget.is_visible:
             return False
@@ -447,6 +447,11 @@ class OperatorConsole(App):
             pass
         self._suggest_suppress = insert
         widget.hide()
+        if submit_on_enter:
+            # Enter executes the highlighted suggestion (OpenCode-style):
+            # arg-taking commands submit bare ("/model") so their picker
+            # opens; arg completions submit the full line and apply directly.
+            self.action_submit_task()
         return True
 
     def _suggest_move(self, delta: int) -> None:
@@ -477,7 +482,7 @@ class OperatorConsole(App):
         handler is the fallback path.)"""
         if getattr(event.input, "id", None) == "input":
             if self._main_suggest_widget() is not None and self._main_suggest_widget().is_visible:
-                self._complete_main_suggestion()
+                self._complete_main_suggestion(submit_on_enter=True)
                 return
             self.action_submit_task()
 
