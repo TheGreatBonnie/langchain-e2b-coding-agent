@@ -264,3 +264,39 @@ async def test_typed_new_from_main_lands_home_and_types(tmp_path):
         await pilot.pause()
         assert "ok" in app.screen.query_one("#home-input", TextArea).text
     store.close()
+
+
+@pytest.mark.asyncio
+async def test_second_cycle_home_submit_returns_to_main(tmp_path):
+    """home -> main -> '+' home -> submit again -> main (no remount wedge)."""
+    from textual.widgets import TextArea
+
+    from console.app import ConsoleScreen, OperatorConsole
+    from console.widgets.home import HomeScreen
+    from test_chat_streaming import ENV
+
+    store = SessionStore(tmp_path / "s.db")
+    holder = {"thread_id": "thread-a", "sandbox_id": None}
+    app = OperatorConsole(_factory, env=ENV, start_home=True,
+                          session_store=store, session_holder=holder)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#home-input", TextArea).text = "first task"
+        await pilot.press("ctrl+enter")
+        await pilot.pause(); await pilot.pause()
+        assert isinstance(app.screen, ConsoleScreen)
+        await pilot.click("#tab-new")
+        await pilot.pause(); await pilot.pause()
+        assert isinstance(app.screen, HomeScreen)
+        app.screen.query_one("#home-input", TextArea).text = "second task"
+        await pilot.press("ctrl+enter")
+        for _ in range(5):
+            await pilot.pause()
+        assert isinstance(app.screen, ConsoleScreen)
+        # Responsive after the second return to main: typing works.
+        inp = app.query_one("#input")
+        inp.focus()
+        await pilot.press("x")
+        await pilot.pause()
+        assert "x" in inp.value
+    store.close()

@@ -144,6 +144,12 @@ class ConsoleScreen(Screen):
                 pass
         try:
             self.app._refresh_tabs()
+            self.app._refresh_status()
+        except Exception:  # noqa: BLE001
+            pass
+        self.app._debug_log("main screen mounted")
+        try:
+            self.app._refresh_tabs()
         except Exception:  # noqa: BLE001
             pass
 
@@ -321,13 +327,20 @@ class OperatorConsole(App):
             self.push_screen(FirstRunScreen())
 
     def _enter_console(self, task: str) -> None:
-        """Home submit/skip: switch root to the main screen (no await — awaiting
-        switch_screen inside the home screen's message handler deadlocks:
-        switch completion removes the home screen, whose pump is blocked in
-        the handler). ConsoleScreen.on_mount performs the pending submit."""
+        """Home submit/skip: switch root to a FRESH main screen (no await —
+        awaiting switch_screen inside the home screen's message handler
+        deadlocks: switch completion removes the home screen, whose pump is
+        blocked in the handler). ConsoleScreen.on_mount performs the pending
+        submit. A fresh instance per switch avoids remounting a removed
+        screen, which wedges the live driver; history for the current
+        thread is replayed onto the new screen via _pending_replay."""
+        self._debug_log("enter_console: minting fresh main screen")
         self._via_home = True
         self._pending_home_task = task
+        self._main_screen = ConsoleScreen()
+        self._pending_replay = self._session_thread_id
         self.switch_screen(self._main_screen)
+        self._debug_log("enter_console: switch_screen returned")
 
     def _post(self, event: AgentEvent) -> None:
         self.post_message(AgentEventMessage(event))
