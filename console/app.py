@@ -31,6 +31,7 @@ from console.widgets.input_pane import InputPane
 from console.widgets.model_select import ModelSelectScreen
 from console.widgets.plan import PlanPane
 from console.widgets.project_select import ProjectSelectScreen
+from console.widgets.session_select import SessionSelectScreen
 from console.widgets.status_bar import StatusBar
 from console.widgets.welcome import FirstRunScreen
 
@@ -101,7 +102,9 @@ class OperatorConsole(App):
                  initial_task_explicit: bool | None = None,
                  project_selection: ProjectSelection | None = None,
                  project_names: list[str] | None = None,
-                 sync_back: Callable[[], list[str]] | None = None):
+                 sync_back: Callable[[], list[str]] | None = None,
+                 session_store=None, session_holder: dict | None = None,
+                 initial_session_title: str | None = None):
         super().__init__()
         import os
         self.runner_factory = runner_factory
@@ -125,13 +128,17 @@ class OperatorConsole(App):
                    else next(iter(self.models), DEFAULT_ALIAS))
         self.selection = model_selection or ModelSelection(default)
         self.controller = AgentController(runner_factory)
-        self.sandbox_id: str | None = None
+        self.sandbox_id: str | None = (session_holder or {}).get("sandbox_id")
         self.connected = False
         self.project_selection = project_selection or ProjectSelection()
         if project_names is None:
             project_names = self._discover_project_names()
         self.project_names = list(project_names)
         self.sync_back = sync_back
+        self.session_store = session_store
+        self.session_holder = session_holder
+        self.initial_session_title = initial_session_title
+        self._session_tokens = 0
         self.start_home = start_home
         self._via_home = False
         self._pending_home_task: str | None = None
@@ -152,6 +159,21 @@ class OperatorConsole(App):
     @property
     def current_alias(self) -> str:
         return self.selection.alias
+
+    @property
+    def _session_thread_id(self) -> str:
+        if self.session_holder:
+            return str(self.session_holder.get("thread_id") or "session")
+        return "session"
+
+    def _store_to_thread(self, action: str, *args, **kwargs) -> None:
+        """Run a SessionStore mutation; storage failures never break the app."""
+        if self.session_store is None:
+            return
+        try:
+            getattr(self.session_store, action)(self._session_thread_id, *args, **kwargs)
+        except Exception:  # noqa: BLE001 - persistence is best-effort
+            pass
 
     def get_default_screen(self) -> Screen:
         """Home-as-root: home is the first screen (main with an initial task)."""
@@ -191,11 +213,14 @@ class OperatorConsole(App):
             return
         self._main_setup_done = True
         q = (screen or self).query_one
-        q(StatusBar).update_status(AgentStatus.IDLE, self.current_alias, None, 0, 0)
+        q(StatusBar).update_status(AgentStatus.IDLE, self.current_alias, self.sandbox_id, 0, 0)
         try:
             q("#prompt-model", Static).update(f"console · {self.current_alias}")
         except Exception:  # noqa: BLE001 - prompt box always exists on main layout
             pass
+        if self.initial_session_title:
+            q(ChatPane).add_progress(
+                f"Resumed session: {self.initial_session_title}")
         checks = [c for c in check_env(self.env) if c.label == "E2B_API_KEY"] + check_models(self.env)
         self.preflight_checks = checks
         self.missing_checks = [c for c in checks if not c.ok]
@@ -244,6 +269,7 @@ class OperatorConsole(App):
             except Exception:  # noqa: BLE001 - main screen may be unmounted
                 pass
             self.notify(display, severity="error")
+            self._store_to_thread("touch", last_error=event.message)
             self._refresh_status()
             self._stop_status_timer()
             self._run_started_at = None
@@ -253,6 +279,7 @@ class OperatorConsole(App):
         chat = self.query_one(ChatPane)
         if isinstance(event, UserMessage):
             self._diff_shown.clear()
+            self._store_to_thread("create_or_update", title=event.text[:60])
             chat.add_user_message(event.text)
             chat.set_activity("Thinking…")
             self._run_started_at = time.monotonic()
@@ -268,6 +295,12 @@ class OperatorConsole(App):
             chat.set_activity("Thinking…")
             if event.sandbox_id:
                 self.sandbox_id = event.sandbox_id
+                if self.session_holder is not None:
+                    self.session_holder["sandbox_id"] = event.sandbox_id
+            self._store_to_thread(
+                "create_or_update", model_alias=self.current_alias,
+                project_name=self.project_selection.name,
+                sandbox_id=event.sandbox_id or self.sandbox_id)
         elif isinstance(event, PlanUpdated):
             self.query_one(PlanPane).render_todos(event.todos)
             key = repr(event.todos)
@@ -299,8 +332,17 @@ class OperatorConsole(App):
                 _done, len(self.controller.todos), _dur,
                 tool_error_count=event.tool_error_count or self.controller.tool_error_count,
                 last_error=event.last_error or self.controller.last_tool_error,
-                reason=event.reason)
+                reason=event.reason,
+                run_tokens=event.input_tokens + event.output_tokens)
             chat.set_activity(None)
+            self._store_to_thread("add_tokens", event.input_tokens, event.output_tokens)
+            if self.session_store is not None:
+                try:
+                    row = self.session_store.get(self._session_thread_id) or {}
+                    self._session_tokens = (int(row.get("input_tokens") or 0)
+                                            + int(row.get("output_tokens") or 0))
+                except Exception:  # noqa: BLE001
+                    pass
             self._maybe_sync_back()
         elif isinstance(event, DiffProduced):
             chat.add_diff_block(event)
@@ -309,7 +351,8 @@ class OperatorConsole(App):
         self.query_one(StatusBar).update_status(
             self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos),
             elapsed_s=(time.monotonic() - self._run_started_at) if self._run_started_at else None,
-            error_count=self.controller.tool_error_count)
+            error_count=self.controller.tool_error_count,
+            session_tokens=self._session_tokens)
         if isinstance(event, AgentFinished):
             self._stop_status_timer()
             self._run_started_at = None
@@ -367,6 +410,67 @@ class OperatorConsole(App):
                 self.notify("Demo runner is only available via --demo launch")
         elif cmd.kind == "diff":
             self.query_one(ChatPane).add_progress("Diffs are shown inline in the chat")
+        elif cmd.kind == "sessions":
+            self._open_sessions()
+        elif cmd.kind == "new":
+            self._new_session()
+
+    def _open_sessions(self) -> None:
+        if self.session_store is None:
+            self.notify("Sessions unavailable", severity="warning")
+            return
+        try:
+            rows = self.session_store.list_recent(30)
+        except Exception:  # noqa: BLE001
+            self.notify("Sessions unavailable", severity="warning")
+            return
+        if not rows:
+            self.query_one(ChatPane).add_progress("No saved sessions yet")
+            return
+        self.push_screen(SessionSelectScreen(rows), self._on_session_picked)
+
+    def _on_session_picked(self, thread_id: str | None) -> None:
+        if not thread_id or self.session_store is None:
+            return
+        try:
+            row = self.session_store.get(thread_id)
+        except Exception:  # noqa: BLE001
+            row = None
+        if row is None:
+            self.notify("Session no longer exists", severity="warning")
+            return
+        if self.session_holder is not None:
+            self.session_holder["thread_id"] = row["thread_id"]
+            self.session_holder["sandbox_id"] = row.get("sandbox_id")
+        self.controller.invalidate_runner()
+        self.sandbox_id = row.get("sandbox_id")
+        self._diff_shown.clear()
+        self._last_plan_key = None
+        try:
+            self.query_one(PlanPane).render_todos([])
+        except Exception:  # noqa: BLE001 - main screen may be unmounted
+            pass
+        self._session_tokens = (int(row.get("input_tokens") or 0)
+                                + int(row.get("output_tokens") or 0))
+        self.query_one(ChatPane).add_progress(
+            f"Resumed session: {row.get('title') or thread_id}")
+        self._refresh_status()
+
+    def _new_session(self) -> None:
+        import uuid
+
+        if self.session_holder is not None:
+            self.session_holder["thread_id"] = uuid.uuid4().hex
+        self.controller.invalidate_runner()
+        self._diff_shown.clear()
+        self._last_plan_key = None
+        self._session_tokens = 0
+        try:
+            self.query_one(PlanPane).render_todos([])
+        except Exception:  # noqa: BLE001
+            pass
+        self.query_one(ChatPane).add_progress("New session")
+        self._refresh_status()
 
     def action_cancel_run(self) -> None:
         self._do_cancel()
@@ -410,7 +514,8 @@ class OperatorConsole(App):
         self.query_one(StatusBar).update_status(
             self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos),
             elapsed_s=(time.monotonic() - self._run_started_at) if self._run_started_at else None,
-            error_count=self.controller.tool_error_count)
+            error_count=self.controller.tool_error_count,
+            session_tokens=self._session_tokens)
         try:
             self.query_one("#prompt-model", Static).update(f"console · {self.current_alias}")
         except Exception:  # noqa: BLE001 - main screen may be unmounted (home active)

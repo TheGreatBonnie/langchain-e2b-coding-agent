@@ -16,6 +16,16 @@ def preview(text: str, limit: int = 80) -> str:
     return flat if len(flat) <= limit else flat[:limit] + "…"
 
 
+def fmt_tokens(n: int) -> str:
+    """Compact token count: 999 -> '999', 12345 -> '12.3k', 1200000 -> '1.2M'."""
+    n = int(n or 0)
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}k"
+    return str(n)
+
+
 def summarize_args(name: str, args: dict) -> str:
     """One-line, redacted-ish argument summary per tool."""
     if name == "execute":

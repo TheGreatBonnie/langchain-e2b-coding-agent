@@ -41,6 +41,8 @@ ModalScreen { align: center middle; background: #00000099; }
 #first-run { width: 70; max-width: 95%; max-height: 90%; }
 #first-run .title { text-style: bold; }
 #model-select { width: 65%; max-width: 90; max-height: 80%; }
+#session-select { width: 65%; max-width: 90; max-height: 80%; }
+#session-options { height: auto; max-height: 12; }
 #model-options { height: auto; max-height: 12; }
 HomeScreen { align: center middle; }
 #home { width: 80; max-width: 95%; height: auto; padding: 1 2; }

@@ -17,7 +17,7 @@ def parse(text: str, status: AgentStatus) -> Command:
     if raw.startswith("/"):
         head, _, rest = raw[1:].partition(" ")
         head = head.lower()
-        if head in {"cancel", "quit", "connect", "demo", "help", "models"}:
+        if head in {"cancel", "quit", "connect", "demo", "help", "models", "sessions", "new"}:
             return Command(head)
         if head in {"diff", "steer", "model", "project"}:
             return Command(head, rest.strip())

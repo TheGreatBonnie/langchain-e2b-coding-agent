@@ -214,8 +214,11 @@ class ChatPane(VerticalScroll):
 
     def add_finished_summary(self, done: int, total: int, duration_s: float | None,
                              tool_error_count: int = 0, last_error: str = "",
-                             reason: str = "") -> None:
+                             reason: str = "", run_tokens: int = 0) -> None:
+        from console.render import fmt_tokens
+
         dur = f" ({duration_s:.0f}s)" if duration_s is not None else ""
+        tokens = f" · {fmt_tokens(run_tokens)} tokens" if run_tokens else ""
         err = ""
         if tool_error_count:
             noun = "tool error" if tool_error_count == 1 else "tool errors"
@@ -226,11 +229,11 @@ class ChatPane(VerticalScroll):
             base = f"⚠ Finished · plan {done}/{total} incomplete"
             if reason == "stopped_no_message":
                 base += " · stopped without a final message"
-            text = Text(f"{base}{dur}{err}", style="yellow")
+            text = Text(f"{base}{dur}{tokens}{err}", style="yellow")
         elif reason == "stopped_no_message":
-            text = Text(f"⚠ Finished · stopped without a final message{dur}{err}", style="yellow")
+            text = Text(f"⚠ Finished · stopped without a final message{dur}{tokens}{err}", style="yellow")
         else:
-            text = Text(f"✓ Finished{dur}{err}", style="green")
+            text = Text(f"✓ Finished{dur}{tokens}{err}", style="green")
         self._log().write(text)
         self._scroll_bottom()
 

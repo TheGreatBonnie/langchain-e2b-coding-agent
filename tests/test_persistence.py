@@ -124,3 +124,64 @@ def test_pause_and_close_pauses_not_kills(monkeypatch):
     lease.get_or_create()
     lease.pause_and_close()
     assert rec["pause"] == 1 and rec["kill"] == 0
+
+
+@pytest.mark.asyncio
+async def test_sessions_palette_resumes_selected_thread(tmp_path):
+    from console.app import OperatorConsole
+    from console.events import AgentFinished, AgentStarted, Message
+    from console.runner import ScriptedRunner
+    from console.session_store import SessionStore
+    from test_chat_streaming import ENV
+
+    store = SessionStore(tmp_path / "s.db")
+    store.create_or_update("thread-old", title="build wordfreq",
+                           model_alias="deepseek-pro", project_name=None,
+                           sandbox_id="sb-old")
+    builds = []
+    def factory(task):
+        builds.append(task)
+        return ScriptedRunner([AgentStarted("s", task, "m"), Message("assistant", "hi"), AgentFinished("done")])
+    holder = {"thread_id": "thread-new", "sandbox_id": None}
+    app = OperatorConsole(factory, env=ENV, session_store=store, session_holder=holder)
+    async with app.run_test(size=(110, 35)) as pilot:
+        app.query_one("#input").value = "/sessions"
+        await pilot.press("enter"); await pilot.pause()
+        await pilot.press("enter"); await pilot.pause(); await pilot.pause()
+        assert holder["thread_id"] == "thread-old"
+        assert holder["sandbox_id"] == "sb-old"
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_new_resets_thread_and_finish_writes_tokens(tmp_path):
+    from console.app import OperatorConsole
+    from console.events import AgentFinished, AgentStarted
+    from console.runner import ScriptedRunner
+    from console.session_store import SessionStore
+    from test_chat_streaming import ENV
+
+    store = SessionStore(tmp_path / "s.db")
+    holder = {"thread_id": "thread-a", "sandbox_id": None}
+    def factory(task):
+        return ScriptedRunner([AgentStarted("s", task, "m", sandbox_id="sb-9"),
+                               AgentFinished("done", input_tokens=120, output_tokens=30)])
+    app = OperatorConsole(factory, env=ENV, session_store=store, session_holder=holder)
+    async with app.run_test(size=(110, 35)) as pilot:
+        app.query_one("#input").value = "hello"
+        await pilot.press("enter")
+        for _ in range(4): await pilot.pause()
+        row = store.get("thread-a")
+        assert row["sandbox_id"] == "sb-9"
+        assert (row["input_tokens"], row["output_tokens"]) == (120, 30)
+        app.query_one("#input").value = "/new"
+        await pilot.press("enter"); await pilot.pause()
+        assert holder["thread_id"] != "thread-a"
+    store.close()
+
+
+def test_fmt_tokens_compact():
+    from console.render import fmt_tokens
+    assert fmt_tokens(999) == "999"
+    assert fmt_tokens(12345) == "12.3k"
+    assert fmt_tokens(1_200_000) == "1.2M"
