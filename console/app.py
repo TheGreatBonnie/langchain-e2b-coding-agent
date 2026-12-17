@@ -46,7 +46,6 @@ EXAMPLES = ["Write tests for main.py", "Fix the off-by-one in pagination",
 def _main_layout():
     """Main console layout, shared by the default screen and ConsoleScreen."""
     yield Header()
-    yield StatusBar()
     yield SessionTabs(id="session-tabs")
     with Horizontal(id="main"):
         with Vertical(id="left"):
@@ -57,6 +56,7 @@ def _main_layout():
                 yield Static("", id="prompt-model", classes="muted")
         with Vertical(id="right"):
             yield PlanPane()
+    yield StatusBar()
     yield Footer()
 
 

@@ -300,3 +300,21 @@ async def test_second_cycle_home_submit_returns_to_main(tmp_path):
         await pilot.pause()
         assert "x" in inp.value
     store.close()
+
+
+@pytest.mark.asyncio
+async def test_status_bar_sits_in_footer_position():
+    """OpenCode-style bookends: tabs top, status bar in the footer below
+    the main area (just above the key-hints Footer)."""
+    from textual.widgets import Footer
+
+    from console.widgets.status_bar import StatusBar
+
+    app = OperatorConsole(_factory, env=ENV)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        bar = app.query_one(StatusBar)
+        main = app.query_one("#main")
+        footer = app.query_one(Footer)
+        assert bar.region.y >= main.region.bottom
+        assert footer.region.y > bar.region.y
