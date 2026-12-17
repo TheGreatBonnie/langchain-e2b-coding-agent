@@ -162,13 +162,21 @@ class AgentController:
         self.status = AgentStatus.RUNNING
         try:
             yield UserMessage(text=instruction)
-            _box = []
-            async for _p in self._build_with_progress(brief, _box):
-                yield _p
-            self._runner = _box[0]
-            async for event in self._runner.stream():
-                self._apply(event)
-                yield event
+            if self._runner is not None and hasattr(self._runner, "continue_with"):
+                # Same session: the brief continues the existing graph
+                # (checkpointer context survives the cancel) instead of
+                # rebuilding a context-free runner.
+                async for event in self._runner.continue_with(brief):
+                    self._apply(event)
+                    yield event
+            else:
+                _box = []
+                async for _p in self._build_with_progress(brief, _box):
+                    yield _p
+                self._runner = _box[0]
+                async for event in self._runner.stream():
+                    self._apply(event)
+                    yield event
         except Exception as exc:  # noqa: BLE001
             error = _to_agent_error(exc)
             self._apply(error)

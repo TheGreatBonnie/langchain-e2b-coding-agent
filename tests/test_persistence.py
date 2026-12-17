@@ -29,3 +29,34 @@ async def test_runner_counts_tokens_from_complete_messages_only():
     finished = events[-1]
     assert isinstance(finished, AgentFinished)
     assert (finished.input_tokens, finished.output_tokens) == (10, 5)  # chunk usage ignored
+
+
+@pytest.mark.asyncio
+async def test_steer_reuses_runner_via_continue_with():
+    from console.controller import AgentController
+    from console.events import AgentFinished, AgentStarted
+
+    builds = []
+
+    class Runner:
+        def __init__(self): self.continued = []; self.cancelled = False
+        async def stream(self):
+            yield AgentStarted("s", "t", "m"); yield AgentFinished("done")
+        async def continue_with(self, task):
+            self.continued.append(task)
+            yield AgentStarted("s", task, "m"); yield AgentFinished("done")
+        async def resume(self, decision):
+            if False: yield
+        async def cancel(self): self.cancelled = True
+
+    runner = Runner()
+    def factory(task):
+        builds.append(task)
+        return runner
+
+    ctrl = AgentController(factory)
+    _ = [e async for e in ctrl.start("first")]
+    _ = [e async for e in ctrl.steer("change direction")]
+    assert builds == ["first"]            # no rebuild on steer
+    assert runner.cancelled is True
+    assert len(runner.continued) == 1 and "change direction" in runner.continued[0]
