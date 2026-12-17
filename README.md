@@ -1,171 +1,220 @@
 # Coding Agent
 
-An autonomous AI software engineer that solves coding tasks inside an isolated **E2B sandbox**, powered by **LangChain Deep Agents** and **OpenRouter**. Configured entirely through files on disk — no hardcoded prompts, no monolithic configuration.
+An autonomous AI software engineer that solves coding tasks inside an isolated
+**E2B sandbox**, powered by **LangChain Deep Agents** and **Nebius** models,
+driven from an interactive Textual **operator console**. Agent behavior is
+configured through files on disk — `AGENTS.md`, `skills/`, `subagents.yaml` —
+no hardcoded prompts, no monolithic configuration.
+
+```bash
+uv sync
+cp .env.example .env   # fill in NEBIUS_* and E2B_API_KEY
+
+uv run python -m console                       # interactive console (home screen)
+uv run python -m console --demo                # zero-cost scripted demo (no sandbox)
+uv run python -m console --project calc "Add a modulo() function with tests"
+uv run python -m console --continue            # resume your most recent session
+```
+
+---
+
+## Operator Console
+
+The console (`python -m console`, package `console/`) is the primary
+interface. It opens on a home screen (pixel wordmark, prompt, selected
+model/project) and switches to the main screen on submit.
+
+**Main screen layout** (OpenCode-style bookends):
+
+- **Top:** `Header` with the app title; below it the **session tab strip** —
+  one tab per open session (title from its first message), `+` for a new
+  session. Click tabs to switch, `Ctrl+PgUp`/`Ctrl+PgDn` to cycle,
+  `Ctrl+W` to close the active tab view (the session itself persists).
+- **Middle:** chat transcript (left) and Plan sidebar (right). The chat
+  streams tokens live, renders todos inline as they change, shows structured
+  tool results, and — for every successful file write/edit — the **full diff
+  inline at the edit point** (path header with `+N -M`, hunk line numbers,
+  tinted added/removed rows).
+- **Prompt box:** at the bottom of the chat column, with the selected model
+  shown inside it. Typing `/` opens **slash-command autosuggest** (filter as
+  you type; `↑`/`↓` navigate, `Enter` executes the highlighted command,
+  `Tab` completes without submitting, `Esc` dismisses; `/model` and
+  `/project` complete their arguments too).
+- **Footer:** the **status bar** — run state (`idle/running/…`), model,
+  sandbox ID, plan progress, elapsed time, tool-error count, and cumulative
+  session tokens — directly above Textual's key-hints footer.
+
+**Approvals.** Risky tools (`execute`, `write_file`, `edit_file`) pause for
+approval in a modal card: syntax-highlighted content previews (scrollable
+with `↓`/`↑`/`PgUp`/`PgDn`, expandable with `e`), risk flags, an optional
+deny reason sent back to the agent, and `a` approve-all / `d` or `Esc` deny.
+Every rejected tool call and failure renders persistently in the transcript;
+finishing lines state the stop reason, duration, tool-error count, and token
+usage.
+
+**Slash commands:** `/help`, `/model [alias]`, `/models`, `/project [name]`,
+`/sessions`, `/new`, `/cancel`, `/connect`, `/diff`, `/demo`, `/quit`.
+Unknown `/xyz` falls back to help. `/model` with no argument opens the model
+picker; model changes apply to the next run (the session continues on the
+same thread).
+
+**Keyboard:** `Enter` run · `Ctrl+Enter` run (alias, bypasses completion) ·
+`Ctrl+C` cancel · `Ctrl+G` connect status · `F1` help · `Ctrl+Q` quit ·
+`Ctrl+PgUp/PgDn` cycle session tabs · `Ctrl+W` close tab.
+
+### Sessions, persistence, and sync-back
+
+Sessions are durable. Conversation state lives in a SQLite checkpointer
+(`langgraph-checkpoint-sqlite`) and session metadata (title, model, project,
+sandbox ID, timestamps, token totals) in the same database at
+`~/.config/coding-agent/sessions.db` (override with `CODING_AGENT_HOME`).
+On exit the console **pauses** the E2B sandbox instead of killing it, and the
+session ID is remembered, so you can resume exactly where you left off:
+
+- `/sessions` — palette picker over past sessions (searchable)
+- `/new` / `+` tab — fresh thread, lands back on the home screen
+- `--continue` — resume the most recent session at launch
+- Switching sessions replays checkpoint history into the chat and restores
+  todos, tokens, and sandbox ID; the sandbox is reconnected by ID (if it no
+  longer exists, a fresh one is seeded from the host project instead)
+
+After each run (and on error/exit), project files are **synced back** to the
+host `projects/` directory — new and modified files only, byte-compared;
+host files deleted inside the sandbox are never deleted on the host, and
+caches (`.venv`, `__pycache__`, …) are skipped. With `--project <name>` (or
+`/project`) only that subtree is uploaded and synced; with no selection the
+sandbox starts with an empty `projects/` (scratch mode).
 
 ---
 
 ## Architecture
 
 ```
-┌────────────────────────────────────────────────────────┐
-│                   User (CLI)                           │
-│  uv run python coding_agent.py "Build a data pipeline" │
-└──────────────────────┬─────────────────────────────────┘
-                       │
-┌──────────────────────▼─────────────────────────────────┐
-│               create_deep_agent()                       │
-│  ┌──────────┐ ┌────────────────┐ ┌──────────────────┐ │
-│  │  Memory   │ │    Skills      │ │    Subagents      │ │
-│  │ AGENTS.md │ │  planning/     │ │  researcher       │ │
-│  │           │ │  code-review/  │ │  (web_search)     │ │
-│  └──────────┘ └────────────────┘ └──────────────────┘ │
-│                       │                                │
-│  ┌────────────────────▼─────────────────────────────┐ │
-│  │              E2BSandbox Backend                   │ │
-│  │  ┌─────────────────────────────────────────────┐ │ │
-│  │  │   Isolated Cloud Sandbox (/home/user/)       │ │ │
-│  │  │   execute │ read_file │ write_file │ edit    │ │ │
-│  │  │   glob    │ grep      │ ls                   │ │ │
-│  │  └─────────────────────────────────────────────┘ │ │
-│  └─────────────────────────────────────────────────┘ │
-│                       │                                │
-│  ┌────────────────────▼─────────────────────────────┐ │
-│  │              ChatOpenRouter                       │ │
-│  │  (openrouter/owl-alpha → any LLM)                 │ │
-│  └─────────────────────────────────────────────────┘ │
-└────────────────────────────────────────────────────────┘
-                       │
-┌──────────────────────▼─────────────────────────────────┐
-│               Rich Terminal Display                     │
-│  AgentDisplay — streaming plans, commands, previews     │
-└────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐
+│  Operator Console (Textual TUI, host)                           │
+│  Home ──► ConsoleScreen: Header · SessionTabs · Chat · Plan     │
+│           Prompt+Autosuggest · StatusBar(footer) · Footer       │
+│        │                                                        │
+│        ▼                                                        │
+│  AgentController (state machine: start/steer/resume/cancel)     │
+│        │                                                        │
+│        ▼                                                        │
+│  RealRunner ── create_deep_agent ── DiffTrackingBackend ─┐     │
+│  (console/runner.py)   checkpointer=SqliteSaver          │     │
+└──────────────────────────────────────────────────────────┼─────┘
+                                                           │ tools
+                              ┌────────────────────────────▼──────┐
+                              │  E2B Sandbox (remote)             │
+                              │  execute · read/write/edit_file   │
+                              │  ls · glob · grep · write_todos   │
+                              └───────────────────────────────────┘
+   Model: Nebius (OpenAI-compatible, region-bound base URLs)
+   Host-only secrets: NEBIUS_API_KEY, E2B_API_KEY (never in sandbox)
 ```
 
 ### Components
 
-| Layer               | Technology                                                                 | Role                                                                                                                |
-| ------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| **Agent Framework** | [Deep Agents](https://github.com/langchain-ai/deepagents)                  | `create_deep_agent()` wires memory, skills, subagents, backend, and tooling into a stateful agent graph             |
-| **Sandbox**         | [E2B](https://e2b.dev)                                                     | Isolated cloud sandbox where all code execution happens — fully destroyed after each session                        |
-| **Sandbox Backend** | [LangChain E2B](https://python.langchain.com/docs/integrations/tools/e2b/) | Bridges E2B into Deep Agents, auto-provides `execute`, `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `ls` |
-| **LLM**             | [OpenRouter](https://openrouter.ai)                                        | Unified API for 300+ models — swap `openrouter/owl-alpha` for `claude-3-opus`, `gpt-4o`, `gemini-2.0`, etc.         |
-| **Display**         | [Rich](https://rich.readthedocs.io)                                        | Real-time streaming terminal UI with tool icons, plan rendering, command output, file previews                      |
-| **Web Search**      | DuckDuckGo (via langchain-community)                                       | Built-in research capability, no API key needed                                                                     |
+| Layer | Technology | Role |
+| --- | --- | --- |
+| **Agent framework** | [Deep Agents](https://github.com/langchain-ai/deepagents) | `create_deep_agent()` wires memory, skills, subagents, backend, and tooling into a stateful agent graph |
+| **Sandbox** | [E2B](https://e2b.dev) | Isolated cloud sandbox where all code execution happens; **paused** (not destroyed) on console exit so sessions can resume |
+| **Sandbox backend** | [LangChain E2B](https://python.langchain.com/docs/integrations/tools/e2b/) + `DiffTrackingBackend` proxy | Bridges E2B into Deep Agents, auto-provides `execute`, `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `ls`; the proxy captures unified diffs for inline rendering and is registered against `SandboxBackendProtocol` so the `execute` tool stays visible to the model |
+| **LLM** | [Nebius](https://nebius.com) (OpenAI-compatible) | Region-bound endpoints per alias (`deepseek-pro` default, `deepseek-flash`, `deepseek-flash-fast`, `glm-flash`, `minimax-flash`); switchable in-session with `/model` |
+| **Console UI** | [Textual](https://textual.textualize.io) | Home screen, streaming chat, approval modals, palette pickers (`/model`, `/project`, `/sessions`), autosuggest, session tabs, footer status bar |
+| **Persistence** | SQLite (`langgraph-checkpoint-sqlite` + `console/session_store.py`) | Durable LangGraph checkpoints + session metadata under `~/.config/coding-agent/`; degrades to ephemeral in-memory state if unavailable |
+| **Web search** | DuckDuckGo (via langchain-community, host-side) | Research capability for the `researcher` subagent; loaded through a guarded import (see Usage notes) |
 
-### Config-Driven Design
+### Config-driven design
 
-All agent behavior is configured through files on disk, completely separate from code:
-
-```
-AGENTS.md          → System prompt & workflow (4-phase: Plan, Implement, Review, Deliver)
-skills/planning/   → Skill: structured implementation planning
-skills/code-review/→ Skill: automated code review with lint checks
-subagents.yaml     → Delegated subagents (researcher with web_search)
-```
-
-Deep Agents loads these at runtime through the E2B sandbox filesystem, making behavior changes a matter of editing markdown — no code changes needed.
-
-## Why Sandboxes?
-
-Sandboxes are used for security. They let agents execute arbitrary code, access files, and use the network without compromising your credentials, local files, or host system. This isolation is essential when agents run autonomously.
-
-Every command the agent runs and every file it touches happens inside an **ephemeral E2B cloud sandbox** — not on your machine. This is the foundation of the project's security model.
-
-The agent can freely run `git clone`, `pip install`,`pytest`, spin up servers, and execute build pipelines, all without risking your local development environment. The sandbox provides a full Linux environment that mirrors a real developer workstation, giving the agent the same capabilities a human engineer would have.
-
-**What sandboxes protect against:**
-
-- **Host compromise** — `rm -rf /`, malware installation, credential theft, or any other destructive action is contained. The sandbox has zero access to your local filesystem, SSH keys, or running processes.
-- **Unintended side effects** — The agent can freely install packages, modify system configs, kill processes, or write files anywhere. None of it affects your development environment.
-- **Context injection** — Even if an attacker manipulates the agent into running arbitrary commands, the blast radius is limited to the sandbox, which is destroyed immediately after the session.
-
-### Sandbox as Tool
-
-This project uses the **Sandbox as Tool** pattern (as defined in the [Deep Agents sandbox documentation](https://docs.langchain.com/oss/python/deepagents/sandboxes)): the agent runs on your machine, but all file and shell operations (`execute`, `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `ls`) are forwarded to a remote E2B sandbox via the Deep Agents backend protocol.
+All agent behavior is configured through files on disk:
 
 ```
-Your Machine                  E2B Cloud
-┌──────────────┐     ┌─────────────────────┐
-│ Agent Logic  │────>│  Ephemeral Sandbox  │
-│ LLM (OpenRouter) │  │  /home/user/        │
-│ web_search tool  │  │  /home/user/projects│
-│ Display (Rich)   │  │  python, pip, git   │
-└──────────────┘     └─────────────────────┘
-     ↑ No secrets          ↑ Destroyed after
-     │ in sandbox             session ends
-     └─────────────────────────────────────────
+AGENTS.md                        → System prompt & workflow (Plan → Implement → Review → Deliver, subagent loop)
+skills/planning/                 → Skill: structured implementation planning
+skills/code-review/              → Skill: structured code review (+ lint helper)
+skills/systematic-debugging/     → Skill: root-cause debugging with evidence (attached to debugger subagent)
+skills/test-driven-development/  → Skill: failing-test-first implementation loop
+skills/verification-before-completion/ → Skill: evidence-before-claims gate (attached to tester subagent)
+subagents.yaml                   → planner, tester, reviewer, debugger, researcher (web_search)
 ```
 
-**Security guarantees:**
-
-- **Host isolation** — The sandbox has no access to your local files, `.env`, SSH keys, or any other machine-local resource. It runs in a cloud VM with its own filesystem and network stack.
-- **Ephemeral by design** — Created per session, destroyed when the session ends. No state persists between runs.
-- **Secrets stay outside** — API keys (`OPENROUTER_API_KEY`, `E2B_API_KEY`) are only used by the host process, never uploaded to the sandbox. Tools that need authentication (like `web_search`) run on the host, not inside the sandbox — following the [security best practice of keeping credentials out of sandboxes](https://docs.langchain.com/oss/python/deepagents/sandboxes#handling-secrets-safely).
-- **Two-plane file access** — The agent uses `read_file`/`write_file` (sandbox-internal tools mediated by `execute()`) to work on files, while the host uses `upload_files`/`download_files` (native provider APIs) to seed the sandbox and retrieve results.
-
-### Sandbox Lifecycle
-
-```
-Create ──► Seed ──► Execute ──► Sync ──► Kill
-E2B       AGENTS.md  agent works   download  terminate
-Sandbox   + skills/  + commands    changed   VM
-          + project                files
-```
-
-1. **Create** — `E2BSandbox.create(timeout=3600)` provisions a cloud VM with a 1-hour timeout
-2. **Seed** — `_upload_config()` sends AGENTS.md and skills/ to `/home/user/`; `_upload_project()` sends the target codebase to `/home/user/projects/`
-3. **Execute** — The agent works inside the sandbox: reads, writes, edits files, runs shell commands, installs dependencies, executes tests
-4. **Sync** — `_download_project()` fetches all changed files back to `projects/` on the host
-5. **Kill** — `sandbox.kill()` terminates the VM, removing all trace of the session
+Deep Agents loads these inside the sandbox at runtime; skills are disclosed
+progressively (`SkillsMiddleware`) and subagent specs can attach specific
+skills by path (e.g. planner → `planning`, reviewer → `code-review`).
 
 ---
 
-## How It Works
+## Why sandboxes?
 
-### 1. Start
+Sandboxes are the security model: the agent executes arbitrary code, touches
+files, and uses the network **inside the E2B VM, never on your machine**.
+Your credentials, local files, and host system are unreachable from inside;
+API keys are used only by the host process and never uploaded. The agent can
+freely `git clone`, `pip install`, run `pytest`, or `rm -rf` — blast radius
+is the sandbox, which the console **pauses** on exit (for resumability) and
+which expires under E2B's own retention. Paused snapshots persist until
+deleted or expired — there is no cleanup UI yet, so treat long-lived paused
+sessions as stored state.
 
-The agent launches an E2B sandbox, uploads agent configuration (`AGENTS.md`, `skills/`) to `/home/user/` and the target project to `/home/user/projects/`, then builds the agent graph via `create_deep_agent()`.
+This project uses the **Sandbox as Tool** pattern: the agent graph runs on
+your machine, but all file and shell operations are forwarded to the remote
+sandbox via the Deep Agents backend protocol. Risky tools are additionally
+gated by human approval (`interrupt_on` for `execute`/`write_file`/
+`edit_file`), including inside subagents, which inherit the gating (upstream
+filesystem *permission rules* are not supported on execution backends, so
+subagent boundaries are system-prompt contracts plus approval gating).
 
-### 2. Execute
-
-Each user task triggers a streaming session. The agent follows a phased workflow:
-
-- **Plan** — Explores the codebase, writes a structured todo list (`write_todos`)
-- **Research** — Delegates to the `researcher` subagent for API/language research via web search
-- **Implement** — Reads, writes, and edits files inside the sandbox; runs commands
-- **Review** — Runs tests, linters, and code review checks
-- **Deliver** — Commits changes
-
-All file operations and command execution happen inside the E2B sandbox — the agent never touches the host filesystem directly.
-
-### 3. Sync
-
-When execution finishes (or errors), the agent downloads all changed files from the sandbox back to the local `projects/` directory, then terminates the sandbox.
-
-### 4. Display
-
-Every step streams to the terminal in real time via Rich:
+### Sandbox lifecycle (console)
 
 ```
-📋 Plan
-  ✓ Add endpoint to main.py
-  ✓ Write unit tests
-  ✓ Run test suite
-
-💭 Let me first explore the current codebase...
-🔍 Finding: **/*.py
-📖 Reading: src/main.py
-✏️ Editing: src/main.py
-    ┌─ 24 lines ───────────────────────────┐
-    │ @app.get("/api/status")               │
-    │ async def get_status():               │
-    │     return {"status": "ok"}           │
-    └────────────────────────────────────────┘
-⚙️ python -m pytest -v
-  | collected 1 item
-  | tests/test_main.py ✓
-  ✓ Command finished (exit: 0)
+Create/Connect ──► Seed (fresh sandboxes only) ──► Execute ──► Sync-back ──► Pause
+agent works        AGENTS.md + skills/ + project    approvals    new/modified   keep_memory
+                                                              files to host  snapshot
+Resume: Sandbox.connect(id) ──► backend wrap ──► continue_with(same thread/checkpoint)
 ```
+
+1. **Create/Connect** — fresh: `E2BSandbox.create(timeout=3600)`. Resumed:
+   `Sandbox.connect(sandbox_id, timeout=3600)`; if the paused sandbox is
+   gone, fall back to a fresh create (conversation state still restores from
+   the SQLite checkpoint).
+2. **Seed** (fresh only) — tarball upload of `AGENTS.md` + `skills/` to
+   `/home/user/`, and the selected project (or none, scratch mode) to
+   `/home/user/projects/`. Cache dirs and dot-directories under the project
+   are skipped.
+3. **Execute** — the agent reads/writes/edits/runs inside the sandbox under
+   your approvals.
+4. **Sync-back** — after finish/error and on exit, new/modified sandbox
+   project files are copied to host `projects/` (never deletes).
+5. **Pause** — `sandbox.pause(keep_memory=True)`; the sandbox ID is stored
+   on the session row for `connect` on resume.
+
+---
+
+## How it works
+
+### Workflow (enforced by `AGENTS.md` + subagents + skills)
+
+1. **Plan** — the `planner` subagent decomposes the task into ordered steps
+   with acceptance checks; the main agent tracks them with `write_todos`
+   (visible in the Plan sidebar and inline in chat).
+2. **Implement** — test-first per the `test-driven-development` skill:
+   failing test, watch it fail via `execute`, minimal code, watch it pass.
+3. **Verify** — the `tester` subagent runs the acceptance commands and
+   reports exit codes/output (per `verification-before-completion`); the
+   `reviewer` subagent checks the result against the plan.
+4. **Fix loop** — on failure, the `debugger` subagent reproduces and
+   root-causes (per `systematic-debugging`); the main agent applies the fix
+   and re-verifies. Subagent delegation is prompt-mandated, not hard-gated.
+5. **Deliver** — summary with duration, stop reason, tool-error count, and
+   token usage; files sync back to the host.
+
+### Display
+
+Everything streams to the Textual chat in real time: token deltas, plans,
+structured tool results (`✓ File saved`, `✓ Command finished (exit: 0)`, or
+red `✗ <tool> failed: …`), full inline diffs at each edit, and persistent
+error lines. The status bar (footer) tracks state, model, sandbox, plan,
+elapsed time, errors, and tokens.
 
 ---
 
@@ -181,114 +230,78 @@ Every step streams to the terminal in real time via Rich:
 ```bash
 git clone <repo>
 cd coding-agent
-
-# Create environment and install dependencies
 uv sync
-
-# Configure API keys
 cp .env.example .env
 ```
 
 ### Configuration
 
-Edit `.env` with your API keys:
+| Variable | Required | Description |
+| --- | --- | --- |
+| `NEBIUS_API_KEY` | Console | Nebius API key (host only, never uploaded) |
+| `NEBIUS_MODEL` / `NEBIUS_BASE_URL` | Console | Default model (`deepseek-pro` alias) + its region-bound base URL |
+| `NEBIUS_DEEPSEEK_FLASH_MODEL` / `_BASE_URL` | Optional | Enables the `deepseek-flash` alias |
+| `NEBIUS_DEEPSEEK_FLASH_FAST_MODEL` / `_BASE_URL` | Optional | Enables `deepseek-flash-fast` |
+| `NEBIUS_GLM_5_3_FLASH_MODEL` / `_BASE_URL` | Optional | Enables `glm-flash` |
+| `NEBIUS_MINIMAX_M3_1_FLASH_MODEL` / `_BASE_URL` | Optional | Enables `minimax-flash` |
+| `E2B_API_KEY` | Yes | Cloud sandbox for code execution |
+| `CODING_AGENT_HOME` | Optional | State directory override (default `~/.config/coding-agent`) |
+| `OPENROUTER_API_KEY` | Headless only | Only for the legacy `coding_agent.py` entry point's model |
 
-```
-OPENROUTER_API_KEY="sk-or-v1-..."
-E2B_API_KEY="e2b_..."
-```
-
-| Variable             | Required | Description                      |
-| -------------------- | -------- | -------------------------------- |
-| `OPENROUTER_API_KEY` | Yes      | LLM access via OpenRouter        |
-| `E2B_API_KEY`        | Yes      | Cloud sandbox for code execution |
+An alias appears in `/model` only when both its model and base-URL variables
+are set. All aliases share `NEBIUS_API_KEY`.
 
 ---
 
 ## Usage
 
-### Basic
-
 ```bash
-# Explore a codebase and suggest improvements
-uv run python coding_agent.py
+# Interactive console (home screen -> describe a task)
+uv run python -m console
 
-# Write tests for an existing module
-uv run python coding_agent.py "Write tests for main.py"
+# One-shot task via CLI argument (skips home)
+uv run python -m console "Write tests for main.py"
 
-# Refactor a specific component
-uv run python coding_agent.py "Refactor the authentication module to use async/await"
+# Work on a single host project (only that subtree is uploaded)
+uv run python -m console --project calc "Add a modulo() function with tests"
 
-# Fix a bug
-uv run python coding_agent.py "Fix the off-by-one error in pagination logic"
+# Resume your most recent session (conversation + paused sandbox)
+uv run python -m console --continue
+
+# Zero-cost scripted demo (no sandbox, no API keys)
+uv run python -m console --demo
 ```
 
-### Intermediate
-
-```bash
-# Build a multi-file project from scratch
-uv run python coding_agent.py "Create a CLI tool in projects/cli/ that reads a CSV, validates rows, and outputs JSON"
-
-# Add a feature with tests
-uv run python coding_agent.py "Add a /health endpoint to the FastAPI app in projects/api/, write tests, and verify they pass"
-
-# Refactor + research
-uv run python coding_agent.py "Use task(researcher) to research SQLAlchemy async patterns, then refactor the database layer in projects/app/"
-
-# Code review pass
-uv run python coding_agent.py "Run code review on all files in projects/lib/, fix any issues found, and confirm tests still pass"
-```
-
-### Advanced
-
-```bash
-# Full pipeline with research, implementation, and review
-uv run python coding_agent.py "Build a data pipeline in projects/pipeline/ that: 1) scrapes Hacker News top stories, 2) summarizes them with a local LLM, 3) saves to SQLite, 4) serves via a FastAPI endpoint. Use task(researcher) for API research."
-
-# Multi-step refactor with subagent delegation
-uv run python coding_agent.py "Use task(researcher) to research modern Python packaging standards, then restructure projects/mypkg/ to use pyproject.toml, add a CLI entry point, and write integration tests."
-
-# Add observability to an existing service
-uv run python coding_agent.py "Add structured logging and metrics middleware to the FastAPI app in projects/api/. Use task(researcher) to find the best approach for OpenTelemetry integration."
-
-# Scaffold, implement, and validate a full microservice
-uv run python coding_agent.py "Create a FastAPI microservice in projects/analytics/ that accepts POST webhooks, validates them against a JSON Schema, enqueues them to an in-memory queue, and exposes a GET endpoint for processed results. Write tests for all endpoints."
-
-# Polyglot project setup
-uv run python coding_agent.py "Set up a project in projects/bench/ with a Python CLI (click) and a Rust extension (maturin + pyo3). The CLI should call the Rust function to compute SHA-256 hashes of files."
-```
-
-### Project Layout
-
-```
-projects/        ← Target codebase the agent works on
-```
-
-The agent reads from and writes to `projects/`. Any project you place there becomes the agent's workspace inside the sandbox at `/home/user/projects/`.
+In-session: `/model` to switch models (picker or `/model <alias>`),
+`/project` to select the uploaded project, `/sessions` to resume a past
+session, `/new` or the `+` tab for a fresh session, `Ctrl+C` to cancel a
+run, and follow-up messages continue the same session (thread + sandbox
+state carry over).
 
 ---
 
 ## Customization
 
-### Change the LLM
+### Change the model
 
-Edit the model line in `coding_agent.py`:
+In the console: `/model` (picker) or `/model <alias>` — applies to the next
+run, conversation preserved. The catalog lives in `console/models.py`
+(alias → model id + region-bound base URL, discovered from `NEBIUS_*` env
+vars at startup).
 
-```python
-model = ChatOpenRouter(model="openrouter/owl-alpha")
-```
+### Modify agent behavior
 
-Swap to any model OpenRouter supports: `anthropic/claude-3.5-sonnet`, `openai/gpt-4o`, `google/gemini-2.0-flash`, `meta-llama/llama-3.3-70b`, etc.
+Edit `AGENTS.md` — workflow phases, coding standards, and the subagent
+delegation loop live there and are uploaded to the sandbox as memory.
 
-### Modify Agent Behavior
+### Add skills
 
-Edit `AGENTS.md` to change the system prompt, workflow phases, coding standards, or subagent delegation patterns — no code changes required.
+Create `skills/<name>/SKILL.md` with `name`/`description` frontmatter
+("Use when…" trigger descriptions work best). It uploads with the config
+tarball and is available to the main agent; attach it to a subagent by
+adding `skills: ["/home/user/skills/<name>"]` to that subagent's YAML spec.
 
-### Add Skills
-
-Drop a `SKILL.md` into a new directory under `skills/`. Deep Agents loads all skills automatically at runtime. Skills are triggered by name in the agent's task description.
-
-### Add Subagents
+### Add subagents
 
 Edit `subagents.yaml`:
 
@@ -296,56 +309,99 @@ Edit `subagents.yaml`:
 linting-agent:
   description: "Runs linting and formatting checks on Python code"
   system_prompt: "You are a linting specialist..."
-  tools:
-    - web_search
+  tools: []
+  skills: ["/home/user/skills/code-review"]
 ```
 
-The agent delegates to subagents via `task(subagent_type="linting-agent")`.
+The agent delegates via `task(subagent_type="linting-agent")`. Notes:
+filesystem tools are granted by middleware to every subagent regardless of
+the `tools:` list, so express boundaries with `interrupt_on` gating and
+prompt contracts (`permissions:` rules are not supported upstream on
+execution backends); `tools:` entries must resolve in
+`coding_agent.load_subagents`' tool map (currently `web_search`).
 
-### Extend Tools
+### Extend tools
 
-The agent auto-inherits `execute`, `read_file`, `write_file`, `edit_file`, `glob`, `grep`, and `ls` from the E2B sandbox backend. To add custom tools (e.g., a database query tool), define a `@tool` function in `coding_agent.py` and add it to the `tools` list in `create_coding_agent()`.
+Filesystem/shell tools come from the E2B backend automatically. Custom
+host-side tools (like `web_search`) are defined in `coding_agent.py` and
+loaded by the console through a guarded import — if that import fails
+(e.g. a missing API key for the headless entry point's client), the console
+degrades gracefully: the reliability subagents still load via the fallback
+YAML parser, but `web_search` and the `researcher` subagent are unavailable
+for that launch.
 
 ---
 
-## Project Structure
+## Project structure
 
 ```
 .
-├── coding_agent.py        # Entry point: sandbox setup, agent creation, streaming loop
-├── agent_display.py       # Rich terminal UI for streaming agent progress
-├── AGENTS.md              # Agent system prompt and workflow definition
-├── subagents.yaml         # Subagent definitions (research, etc.)
-├── skills/
-│   ├── planning/          # Planning skill (SKILL.md)
-│   └── code-review/       # Code review skill (SKILL.md + lint_check.py)
-├── projects/              # Target codebase workspace
-├── pyproject.toml         # Python dependencies
-└── .env.example           # API key template
+├── console/                 # Textual operator console (primary UI)
+│   ├── app.py               # OperatorConsole app, screens, event routing
+│   ├── controller.py        # Run state machine (start/steer/approve/cancel)
+│   ├── runner.py            # Deep Agents bridge, token accounting, events
+│   ├── session_store.py     # SQLite sessions + checkpointer factory
+│   ├── sandbox.py           # Tarball uploads + selective sync-back
+│   ├── diff_backend.py      # Diff-capturing backend proxy
+│   ├── models.py            # Nebius alias catalog (env-discovered)
+│   ├── commands.py          # Slash-command registry + parsing + suggestions
+│   ├── widgets/             # Chat, plan, tabs, pickers, approval, home
+│   └── __main__.py          # Entry point: lease lifecycle, --project/--continue
+├── coding_agent.py          # Legacy headless entry point (see below)
+├── agent_display.py         # Rich renderer for the headless entry point
+├── AGENTS.md                # Agent system prompt and workflow definition
+├── subagents.yaml           # planner / tester / reviewer / debugger / researcher
+├── skills/                  # planning, code-review, systematic-debugging,
+│                            #   test-driven-development, verification-before-completion
+├── projects/                # Sample target projects (each has its own test suite)
+├── tests/                   # Console test suite (pytest,Textual pilots)
+├── docs/superpowers/        # Design specs and implementation plans
+├── pyproject.toml           # Python dependencies
+└── .env.example             # API key template
 ```
 
 ---
 
-## Key Design Decisions
+## Key design decisions
 
-- **Isolation-first** — All code execution happens in ephemeral E2B sandboxes. The host filesystem is never exposed. Sandboxes are destroyed after each session.
-- **Config over code** — Agent behavior comes from `AGENTS.md` and `skills/`, not from Python. Changing how the agent works means editing markdown.
-- **Deep Agents as the backbone** — `create_deep_agent()` provides memory, skill loading, subagent delegation, streaming, and state management out of the box.
-- **Sandbox-provisioned tools** — File operations and shell commands are not custom tools; they come automatically from the E2B backend. Only custom logic (web search) needs a dedicated tool.
-- **Separation of concerns** — Agent config lives at `/home/user/`, target project at `/home/user/projects/`. This keeps the agent's own configuration separate from the codebase it's modifying.
-- **One API key for all LLMs** — OpenRouter provides a single endpoint for 300+ models. No vendor lock-in.
-- **Zero-cost web search** — DuckDuckGo requires no API key, making the researcher subagent work out of the box.
+- **Isolation-first, resumable by design** — all code execution happens in
+  E2B sandboxes; the host filesystem is exposed only through selective
+  upload (selected project) and byte-compared sync-back (never deletes).
+  Console sandboxes are paused on exit for resume, not destroyed.
+- **Approval-gated risky tools** — `execute`, `write_file`, and `edit_file`
+  pause for human approval in every agent/subagent; failures and rejections
+  are surfaced, never hidden.
+- **Config over code** — behavior lives in `AGENTS.md`, `skills/`, and
+  `subagents.yaml`; changing how the agent works means editing markdown.
+- **Durable sessions** — LangGraph checkpoints + session metadata in SQLite
+  (`~/.config/coding-agent/`); without a database the console degrades to
+  the previous ephemeral behavior instead of failing.
+- **Deep Agents as the backbone** — `create_deep_agent()` provides memory,
+  skills, subagent delegation, streaming, and checkpointed state.
+- **Tokens, not invented costs** — usage is reported from model
+  `usage_metadata` as counts; no currency conversion is attempted.
+- **Single console sandbox per launch** — sessions in one console run share
+  the sandbox workspace (like OpenCode sessions share a project directory);
+  switching sessions swaps conversation thread, not workspace.
 
-## Operator Console (Textual TUI)
+---
+
+## Development
 
 ```bash
-uv run python -m console --demo            # zero-cost scripted demo
-uv run python -m console "Write tests for main.py"
+uv sync
+uv run pytest            # console suite (scoped to tests/ via testpaths)
 ```
 
-Panes: Chat · Tool Log · Plan · Diff, with approve/deny gates on `execute`,
-`write_file`, and `edit_file`. See `docs/superpowers/specs/2026-12-10-textual-operator-console-design.md`.
+Sample projects under `projects/` carry their own test suites — run them
+from inside each project directory. Controller/agent changes are covered by
+pilot tests (Textual `run_test`) plus fake-graph unit tests; live E2B/Nebius
+paths require real API keys in `.env`.
 
-Switch models in-session: `/models` lists the Nebius models, `/model <alias>`
-selects one (applies to the next run). Aliases: `deepseek-pro`,
-`deepseek-flash`, `deepseek-flash-fast`, `glm-flash`, `minimax-flash`.
+## Headless CLI (legacy)
+
+`uv run python coding_agent.py "Build a data pipeline"` still works as a
+one-shot Rich-rendered run using the model configured at the top of that
+file. It creates a sandbox, downloads project files at the end, and
+terminates the sandbox. The operator console is the actively developed
+interface; new features (sessions, approvals UI, autosuggest) land there.
