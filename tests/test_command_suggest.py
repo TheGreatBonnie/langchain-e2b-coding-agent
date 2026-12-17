@@ -1,0 +1,104 @@
+"""Slash-command autosuggest: registry-driven suggestions in both the main
+prompt and the home TextArea, with keyboard completion."""
+import pytest
+
+from console.app import OperatorConsole
+from console.commands import COMMANDS, command_suggestions
+from console.events import AgentFinished, AgentStarted
+from console.runner import ScriptedRunner
+from test_chat_streaming import ENV
+
+
+def _factory_factory(builds):
+    def factory(req):
+        builds.append(req)
+        task = req.task if hasattr(req, "task") else req
+        return ScriptedRunner([AgentStarted("s", task, "m"), AgentFinished("done")])
+    return factory
+
+
+def test_registry_covers_user_commands_with_descriptions():
+    names = {c.name for c in COMMANDS}
+    assert {"help", "model", "models", "project", "sessions", "new",
+            "cancel", "connect", "diff", "quit"} <= names
+    assert all(c.description.strip() for c in COMMANDS)
+
+
+def test_suggestions_root_and_prefix():
+    root = command_suggestions("/")
+    assert {s.label for s in root} == {f"/{c.name}" for c in COMMANDS}
+    mo = command_suggestions("/mo")
+    assert [s.label for s in mo][:2] == ["/model", "/models"]  # prefix matches first
+    assert "/demo" in [s.label for s in mo]  # substring match follows
+    assert command_suggestions("hello") == []
+
+
+def test_suggestions_model_and_project_args():
+    aliases = ["deepseek-pro", "deepseek-flash", "glm-flash"]
+    descs = {a: f"model-{a}" for a in aliases}
+    got = command_suggestions("/model dee", aliases, model_descriptions=descs)
+    assert [g.insert for g in got] == ["/model deepseek-flash", "/model deepseek-pro"]
+    assert got[1].description == "model-deepseek-pro"
+    got = command_suggestions("/project wea", [], project_names=["calc", "weather-cli"])
+    assert [g.label for g in got] == ["weather-cli"]
+
+
+@pytest.mark.asyncio
+async def test_main_prompt_suggestions_complete_without_submitting():
+    builds = []
+    app = OperatorConsole(_factory_factory(builds), env=ENV)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        inp = app.query_one("#input")
+        inp.focus()
+        await pilot.press("/")
+        await pilot.pause()
+        suggest = app.query_one("#command-suggest")
+        assert suggest.is_visible
+        await pilot.press("s", "e", "s")
+        await pilot.pause()
+        await pilot.press("tab")
+        await pilot.pause()
+        assert inp.value == "/sessions"
+        assert builds == []  # completion only, not submission
+
+
+@pytest.mark.asyncio
+async def test_main_prompt_arg_completion_for_model():
+    builds = []
+    app = OperatorConsole(_factory_factory(builds), env=ENV)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        inp = app.query_one("#input")
+        inp.focus()
+        for key in ("/", "m", "o", "d", "e", "l"):
+            await pilot.press(key)
+        await pilot.press("tab")  # completes /model + space
+        await pilot.pause()
+        assert inp.value == "/model "
+        for key in ("d", "e", "e"):
+            await pilot.press(key)
+        await pilot.pause()
+        await pilot.press("down")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert inp.value.startswith("/model deepseek-pro")
+        assert builds == []
+
+
+@pytest.mark.asyncio
+async def test_home_prompt_suggestions_complete():
+    from textual.widgets import TextArea
+
+    builds = []
+    app = OperatorConsole(_factory_factory(builds), env=ENV, start_home=True)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        await pilot.press("/")
+        await pilot.press("s", "e")
+        await pilot.pause()
+        area = app.screen.query_one("#home-input", TextArea)
+        await pilot.press("tab")
+        await pilot.pause()
+        assert area.text == "/sessions"
+        assert builds == []

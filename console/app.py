@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Callable
 
 from textual import on, work
+from textual.binding import Binding
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.message import Message as TMessage
@@ -25,6 +26,7 @@ from console.models import (
 from console.preflight import Check, check_env, check_models, missing
 from console.runner import SessionRunner
 from console.widgets.approval import ApprovalScreen
+from console.widgets.command_suggest import CommandSuggest
 from console.widgets.chat_pane import ChatPane
 from console.widgets.home import HomeScreen
 from console.widgets.input_pane import InputPane
@@ -47,6 +49,7 @@ def _main_layout():
         with Vertical(id="left"):
             yield ChatPane()
             with Vertical(id="prompt-box"):
+                yield CommandSuggest(id="command-suggest")
                 yield InputPane()
                 yield Static("", id="prompt-model", classes="muted")
         with Vertical(id="right"):
@@ -56,6 +59,35 @@ def _main_layout():
 
 class ConsoleScreen(Screen):
     """The main operator console as a switchable screen (home → main flow)."""
+
+    # Priority bindings pre-empt the focused input so slash suggestions can
+    # claim ↑/↓/Tab/Enter/Esc while visible; actions fall back to the
+    # input's normal behavior when no suggestion dropdown is open.
+    BINDINGS = [Binding("down", "suggest_down", priority=True),
+                Binding("up", "suggest_up", priority=True),
+                Binding("tab", "suggest_tab", priority=True),
+                Binding("enter", "suggest_enter", priority=True),
+                Binding("escape", "suggest_escape", priority=True)]
+
+    def action_suggest_down(self) -> None:
+        self.app._suggest_move(1)
+
+    def action_suggest_up(self) -> None:
+        self.app._suggest_move(-1)
+
+    def action_suggest_tab(self) -> None:
+        if not self.app._complete_main_suggestion():
+            try:
+                self.focus_next()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def action_suggest_enter(self) -> None:
+        if not self.app._complete_main_suggestion():
+            self.app.action_submit_task()
+
+    def action_suggest_escape(self) -> None:
+        self.app._dismiss_main_suggestions()
 
     def __init__(self) -> None:
         super().__init__()
@@ -139,6 +171,7 @@ class OperatorConsole(App):
         self.session_holder = session_holder
         self.initial_session_title = initial_session_title
         self._session_tokens = 0
+        self._suggest_suppress: str | None = None
         self.start_home = start_home
         self._via_home = False
         self._pending_home_task: str | None = None
@@ -176,9 +209,13 @@ class OperatorConsole(App):
             pass
 
     def get_default_screen(self) -> Screen:
-        """Home-as-root: home is the first screen (main with an initial task)."""
+        """Home-as-root: home is the first screen (main with an initial task).
+        Non-home mode also uses ConsoleScreen as the default screen so its
+        bindings (suggestion keys) govern the main prompt in every mode."""
         if self.start_home and not self.demo:
             return self._main_screen if self._initial_explicit else self._home_screen
+        if not self.demo:
+            return self._main_screen
         return super().get_default_screen()
 
     def _get_dom_base(self):
@@ -192,16 +229,17 @@ class OperatorConsole(App):
         return super()._get_dom_base()
 
     def compose(self) -> ComposeResult:
-        # start_home path: the default screen is ConsoleScreen with its own
-        # compose(); yielding main-layout widgets here would leak them into it.
-        if self.start_home and not self.demo:
+        # Non-demo modes use ConsoleScreen as the default screen (it composes
+        # the main layout itself); yielding layout widgets here would leak
+        # duplicates into it. Demo mode uses the framework default screen.
+        if not self.demo:
             return
             yield  # pragma: no cover - makes this a generator
         yield from _main_layout()
 
     def on_mount(self) -> None:
-        if self.start_home and not self.demo:
-            return  # default screen is home/main; ConsoleScreen.on_mount setups when active
+        if not self.demo:
+            return  # ConsoleScreen is the default screen; its on_mount setups
         self._setup_main_screen()
 
     def _setup_main_screen(self, screen=None) -> None:
@@ -368,11 +406,79 @@ class OperatorConsole(App):
     async def _pump(self, coro_factory) -> None:
         await self._pump_stream(coro_factory())
 
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        """Plain Enter in the task input submits (Input consumes the key and
-        posts Submitted instead of reaching App bindings); Ctrl+Enter remains
-        available as an alias via BINDINGS."""
+    def _main_suggest_widget(self) -> CommandSuggest | None:
+        try:
+            return self.query_one("#command-suggest", CommandSuggest)
+        except Exception:  # noqa: BLE001 - main screen may be unmounted
+            return None
+
+    def _suggestion_args(self):
+        descs = {a: f"{s.model} [{region_of(s.base_url)}]"
+                 for a, s in getattr(self, "models", {}).items()}
+        return sorted(getattr(self, "models", {})), descs, list(self.project_names)
+
+    def _refresh_main_suggestions(self, value: str) -> None:
+        if self._suggest_suppress is not None and value == self._suggest_suppress:
+            self._suggest_suppress = None
+            return
+        widget = self._main_suggest_widget()
+        if widget is None:
+            return
+        aliases, descs, projects = self._suggestion_args()
+        widget.show(commands.command_suggestions(
+            value, aliases, model_descriptions=descs, project_names=projects))
+
+    def _complete_main_suggestion(self) -> bool:
+        widget = self._main_suggest_widget()
+        if widget is None or not widget.is_visible:
+            return False
+        insert = widget.complete_highlighted()
+        if not insert:
+            return False
+        pane = self.query_one(InputPane)
+        if insert == pane.value:
+            # Already fully typed: let Enter submit instead of completing.
+            widget.hide()
+            return False
+        pane.value = insert
+        try:
+            pane.cursor_position = len(insert)
+        except Exception:  # noqa: BLE001
+            pass
+        self._suggest_suppress = insert
+        widget.hide()
+        return True
+
+    def _suggest_move(self, delta: int) -> None:
+        widget = self._main_suggest_widget()
+        if widget is None or not widget.is_visible:
+            return
+        if delta > 0:
+            widget.action_cursor_down()
+        else:
+            widget.action_cursor_up()
+
+    def _dismiss_main_suggestions(self) -> None:
+        widget = self._main_suggest_widget()
+        if widget is not None and widget.is_visible:
+            try:
+                self._suggest_suppress = self.query_one(InputPane).value
+            except Exception:  # noqa: BLE001
+                pass
+            widget.hide()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
         if getattr(event.input, "id", None) == "input":
+            self._refresh_main_suggestions(event.value)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Plain Enter in the task input submits. (Priority bindings on
+        ConsoleScreen intercept Enter while suggestions are visible; this
+        handler is the fallback path.)"""
+        if getattr(event.input, "id", None) == "input":
+            if self._main_suggest_widget() is not None and self._main_suggest_widget().is_visible:
+                self._complete_main_suggestion()
+                return
             self.action_submit_task()
 
     def action_submit_task(self, pane: InputPane | None = None) -> None:
@@ -425,7 +531,10 @@ class OperatorConsole(App):
             self.notify("Sessions unavailable", severity="warning")
             return
         if not rows:
-            self.query_one(ChatPane).add_progress("No saved sessions yet")
+            try:
+                self.query_one(ChatPane).add_progress("No saved sessions yet")
+            except Exception:  # noqa: BLE001 - main screen may be unmounted
+                self.notify("No saved sessions yet")
             return
         self.push_screen(SessionSelectScreen(rows), self._on_session_picked)
 
@@ -452,8 +561,15 @@ class OperatorConsole(App):
             pass
         self._session_tokens = (int(row.get("input_tokens") or 0)
                                 + int(row.get("output_tokens") or 0))
-        self.query_one(ChatPane).add_progress(
-            f"Resumed session: {row.get('title') or thread_id}")
+        from console.widgets.home import HomeScreen as _HomeScreen
+
+        if isinstance(self.screen, _HomeScreen):
+            self._enter_console("")
+        try:
+            self.query_one(ChatPane).add_progress(
+                f"Resumed session: {row.get('title') or thread_id}")
+        except Exception:  # noqa: BLE001 - main screen still mounting
+            pass
         self._refresh_status()
 
     def _new_session(self) -> None:
@@ -469,7 +585,10 @@ class OperatorConsole(App):
             self.query_one(PlanPane).render_todos([])
         except Exception:  # noqa: BLE001
             pass
-        self.query_one(ChatPane).add_progress("New session")
+        try:
+            self.query_one(ChatPane).add_progress("New session")
+        except Exception:  # noqa: BLE001 - main screen may be unmounted
+            pass
         self._refresh_status()
 
     def action_cancel_run(self) -> None:

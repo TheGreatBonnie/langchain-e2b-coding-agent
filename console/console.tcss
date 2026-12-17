@@ -16,6 +16,8 @@ ModalScreen { align: center middle; background: #00000099; }
 .modal-search { border: none; background: transparent; padding: 0; width: 1fr; }
 .modal-esc { color: $text-muted; width: auto; margin-left: 2; }
 .modal-footer { background: $surface-lighten-1; padding: 0 2; margin-top: 1; height: auto; }
+#command-suggest, #home-suggest { display: none; height: auto; max-height: 8; margin-bottom: 1; }
+#command-suggest > Option.-highlight, #home-suggest > Option.-highlight { background: #2f435f; }
 #model-select OptionList > Option.-highlight, #project-select OptionList > Option.-highlight { background: #2f435f; }
 #approval { width: 90%; max-width: 100; max-height: 90%; }
 #approval .title { text-style: bold; color: $warning; margin-bottom: 1; }

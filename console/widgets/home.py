@@ -14,9 +14,11 @@ from textual.widgets import Static, TextArea
 from rich.text import Text
 
 from console import commands
+from console.commands import command_suggestions
 from console.events import AgentStatus
 from console.models import region_of
 from console.preflight import Check
+from console.widgets.command_suggest import CommandSuggest
 
 
 # 3-row pixel font (block glyphs): terminals have fixed cells, so a "large
@@ -62,8 +64,11 @@ class HomeScreen(Screen):
 
     AUTO_FOCUS = "#home-input"
     BINDINGS = [Binding("enter", "submit_home", "Run", priority=True),
-                Binding("ctrl+enter", "submit_home", "Run"),
-                ("escape", "cancel", "Skip to console")]
+                Binding("ctrl+enter", "submit_home_force", "Run"),
+                Binding("down", "suggest_down", priority=True),
+                Binding("up", "suggest_up", priority=True),
+                Binding("tab", "suggest_tab", priority=True),
+                Binding("escape", "suggest_escape", priority=True)]
 
     def __init__(self, checks: list[Check], model_alias: str, examples: list[str],
                  project_name: str | None = None):
@@ -72,6 +77,7 @@ class HomeScreen(Screen):
         self.model_alias = model_alias
         self.examples = examples
         self.project_name = project_name
+        self._home_suggest_suppress: str | None = None
 
     def compose(self) -> ComposeResult:
         # OpenCode-style home: wordmark only above the input; the model line
@@ -79,6 +85,7 @@ class HomeScreen(Screen):
         with Vertical(id="home"):
             yield Static(self._logo_renderable(), classes="logo", id="home-logo")
             with Vertical(id="home-prompt"):
+                yield CommandSuggest(id="home-suggest")
                 yield TextArea("", id="home-input", placeholder="Describe a task…",
                              show_line_numbers=False, soft_wrap=True)
                 yield Static(
@@ -155,9 +162,103 @@ class HomeScreen(Screen):
         if cmd.kind == "project":
             self.app._change_project(cmd.arg)
             return
+        if cmd.kind == "sessions":
+            self.app._open_sessions()
+            return
+        if cmd.kind == "new":
+            self.app._new_session()
+            self.app._enter_console("")
+            return
         self.app._enter_console(text)
 
+    def _home_suggest_widget(self) -> CommandSuggest | None:
+        try:
+            return self.query_one("#home-suggest", CommandSuggest)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
+        if event.text_area.id != "home-input":
+            return
+        value = event.text_area.text
+        if self._home_suggest_suppress is not None and value == self._home_suggest_suppress:
+            self._home_suggest_suppress = None
+            return
+        widget = self._home_suggest_widget()
+        if widget is None:
+            return
+        models = getattr(self.app, "models", {}) or {}
+        descs = {a: f"{s.model} [{region_of(s.base_url)}]" for a, s in models.items()}
+        widget.show(command_suggestions(
+            value, sorted(models), model_descriptions=descs,
+            project_names=getattr(self.app, "project_names", []) or []))
+
+    def _complete_home_suggestion(self) -> bool:
+        widget = self._home_suggest_widget()
+        if widget is None or not widget.is_visible:
+            return False
+        insert = widget.complete_highlighted()
+        if not insert:
+            return False
+        area = self.query_one("#home-input", TextArea)
+        if insert == area.text:
+            widget.hide()
+            return False
+        area.text = insert
+        try:
+            area.move_cursor((0, len(insert)))
+        except Exception:  # noqa: BLE001
+            pass
+        self._home_suggest_suppress = insert
+        widget.hide()
+        return True
+
+    def action_suggest_down(self) -> None:
+        widget = self._home_suggest_widget()
+        if widget is not None and widget.is_visible:
+            widget.action_cursor_down()
+            return
+        try:
+            self.query_one("#home-input", TextArea).action_cursor_down()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def action_suggest_up(self) -> None:
+        widget = self._home_suggest_widget()
+        if widget is not None and widget.is_visible:
+            widget.action_cursor_up()
+            return
+        try:
+            self.query_one("#home-input", TextArea).action_cursor_up()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def action_suggest_tab(self) -> None:
+        if not self._complete_home_suggestion():
+            try:
+                self.focus_next()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def action_suggest_escape(self) -> None:
+        widget = self._home_suggest_widget()
+        if widget is not None and widget.is_visible:
+            try:
+                self._home_suggest_suppress = self.query_one(
+                    "#home-input", TextArea).text
+            except Exception:  # noqa: BLE001
+                pass
+            widget.hide()
+            return
+        self.action_cancel()
+
     def action_submit_home(self) -> None:
+        if self._complete_home_suggestion():
+            return
+        self._submit_text(self.query_one("#home-input", TextArea).text)
+
+    def action_submit_home_force(self) -> None:
+        """Ctrl+Enter always submits, even if suggestions are showing."""
         self._submit_text(self.query_one("#home-input", TextArea).text)
 
     def action_cancel(self) -> None:
