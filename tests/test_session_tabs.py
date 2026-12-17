@@ -1,0 +1,149 @@
+"""Session tabs: OpenCode-style tab bar over persisted sessions.
+
+Tabs are views over SessionStore rows + the current thread; switching reuses
+the /sessions pick flow (holder swap + checkpoint replay). One run at a time:
+switching is blocked while a run is active.
+"""
+import pytest
+
+from console.app import ConsoleScreen, OperatorConsole
+from console.events import AgentFinished, AgentStarted
+from console.runner import ScriptedRunner
+from console.session_store import SessionStore
+from test_chat_streaming import ENV, history_text
+
+
+def _seed_checkpoint(store, thread_id, messages, todos=None):
+    from langgraph.checkpoint.base import Checkpoint, CheckpointMetadata
+
+    cfg = {"configurable": {"thread_id": thread_id, "checkpoint_ns": "", "checkpoint_id": "1"}}
+    ckpt = Checkpoint(v=1, id="1", ts="2026-12-17T00:00:00Z",
+                      channel_values={"messages": messages, "todos": todos or []},
+                      channel_versions={}, versions_seen={}, updated_channels=[])
+    meta = CheckpointMetadata(source="loop", step=0, writes={}, parents={})
+    store.saver.put(cfg, ckpt, meta, {})
+
+
+def _factory(req):
+    task = req.task if hasattr(req, "task") else req
+    return ScriptedRunner([AgentStarted("s", task, "m"), AgentFinished("done")])
+
+
+def _two_session_app(tmp_path):
+    store = SessionStore(tmp_path / "s.db")
+    store.create_or_update("thread-a", title="alpha task", sandbox_id="sb-a")
+    store.create_or_update("thread-b", title="beta task", sandbox_id="sb-b")
+    holder = {"thread_id": "thread-a", "sandbox_id": "sb-a"}
+    app = OperatorConsole(_factory, env=ENV, session_store=store, session_holder=holder)
+    app._open_threads = ["thread-a", "thread-b"]
+    return app, store, holder
+
+
+def _tab_texts(app):
+    out = []
+    for w in app.query(".session-tab"):
+        val = getattr(w, "content", None)
+        out.append(str(val) if val is not None else "")
+    return out
+
+
+@pytest.mark.asyncio
+async def test_tab_bar_shows_open_sessions_with_active_current(tmp_path):
+    app, store, holder = _two_session_app(tmp_path)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        texts = _tab_texts(app)
+        assert any("alpha task" in t for t in texts)
+        assert any("beta task" in t for t in texts)
+        active = app.query_one("#tab-thread-a")
+        assert "session-tab-active" in active.classes
+        inactive = app.query_one("#tab-thread-b")
+        assert "session-tab-active" not in inactive.classes
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_click_tab_switches_and_replays(tmp_path):
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    app, store, holder = _two_session_app(tmp_path)
+    _seed_checkpoint(store, "thread-b", [
+        HumanMessage(content="beta hello", id="h1"),
+        AIMessage(content="beta reply", id="a1"),
+    ])
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        await pilot.click("#tab-thread-b")
+        for _ in range(4):
+            await pilot.pause()
+        assert holder["thread_id"] == "thread-b"
+        assert holder["sandbox_id"] == "sb-b"
+        text = history_text(app)
+        assert "beta hello" in text and "beta reply" in text
+        assert "session-tab-active" in app.query_one("#tab-thread-b").classes
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_plus_tab_creates_new_active_tab(tmp_path):
+    app, store, holder = _two_session_app(tmp_path)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        before = holder["thread_id"]
+        await pilot.click("#tab-new")
+        await pilot.pause(); await pilot.pause()
+        assert holder["thread_id"] != before
+        assert "Welcome" in history_text(app)
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_switch_blocked_while_running(tmp_path):
+    import asyncio as _asyncio
+
+    from console.events import Message
+
+    gate = _asyncio.Event()
+
+    class GateRunner:
+        async def stream(self):
+            yield AgentStarted("s", "t", "m")
+            await gate.wait()
+            yield Message("assistant", "late reply")
+            yield AgentFinished("done")
+        async def resume(self, decision):
+            if False:
+                yield
+        async def cancel(self):
+            pass
+
+    app, store, holder = _two_session_app(tmp_path)
+    app.controller._factory = lambda req: GateRunner()
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        app.query_one("#input").value = "long task"
+        await pilot.press("enter")
+        await pilot.pause(); await pilot.pause()
+        await pilot.click("#tab-thread-b")
+        await pilot.pause()
+        assert holder["thread_id"] == "thread-a"  # switch refused mid-run
+        gate.set()
+        for _ in range(4):
+            await pilot.pause()
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_ctrl_w_closes_tab_view_not_session(tmp_path):
+    app, store, holder = _two_session_app(tmp_path)
+    async with app.run_test(size=(110, 35)) as pilot:
+        await pilot.pause()
+        await pilot.click("#tab-thread-b")
+        await pilot.pause(); await pilot.pause()
+        assert holder["thread_id"] == "thread-b"
+        await pilot.press("ctrl+w")
+        await pilot.pause(); await pilot.pause()
+        assert holder["thread_id"] == "thread-a"
+        assert store.get("thread-b") is not None  # row survives closing the view
+        assert len(app.query("#tab-thread-b")) == 0
+    store.close()

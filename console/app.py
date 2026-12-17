@@ -34,6 +34,7 @@ from console.widgets.model_select import ModelSelectScreen
 from console.widgets.plan import PlanPane
 from console.widgets.project_select import ProjectSelectScreen
 from console.widgets.session_select import SessionSelectScreen
+from console.widgets.session_tabs import SessionTabs
 from console.widgets.status_bar import StatusBar
 from console.widgets.welcome import FirstRunScreen
 
@@ -45,6 +46,7 @@ def _main_layout():
     """Main console layout, shared by the default screen and ConsoleScreen."""
     yield Header()
     yield StatusBar()
+    yield SessionTabs(id="session-tabs")
     with Horizontal(id="main"):
         with Vertical(id="left"):
             yield ChatPane()
@@ -67,7 +69,10 @@ class ConsoleScreen(Screen):
                 Binding("up", "suggest_up", priority=True),
                 Binding("tab", "suggest_tab", priority=True),
                 Binding("enter", "suggest_enter", priority=True),
-                Binding("escape", "suggest_escape", priority=True)]
+                Binding("escape", "suggest_escape", priority=True),
+                ("ctrl+pagedown", "tab_next", "Next session tab"),
+                ("ctrl+pageup", "tab_prev", "Previous session tab"),
+                Binding("ctrl+w", "close_tab", "Close session tab", priority=True)]
 
     def action_suggest_down(self) -> None:
         self.app._suggest_move(1)
@@ -88,6 +93,15 @@ class ConsoleScreen(Screen):
 
     def action_suggest_escape(self) -> None:
         self.app._dismiss_main_suggestions()
+
+    def action_tab_next(self) -> None:
+        self.app._cycle_tab(1)
+
+    def action_tab_prev(self) -> None:
+        self.app._cycle_tab(-1)
+
+    def action_close_tab(self) -> None:
+        self.app._close_active_tab()
 
     def __init__(self) -> None:
         super().__init__()
@@ -184,7 +198,9 @@ class OperatorConsole(App):
         self.project_names = list(project_names)
         self.sync_back = sync_back
         self.session_store = session_store
-        self.session_holder = session_holder
+        self.session_holder = session_holder if session_holder is not None else {
+            "thread_id": "session", "sandbox_id": None}
+        self._open_threads: list[str] = []
         self.initial_session_title = initial_session_title
         self._session_tokens = 0
         self._suggest_suppress: str | None = None
@@ -268,6 +284,9 @@ class OperatorConsole(App):
         if self._main_setup_done:
             return
         self._main_setup_done = True
+        _tid = self._session_thread_id
+        if _tid not in self._open_threads:
+            self._open_threads.append(_tid)
         q = (screen or self).query_one
         q(StatusBar).update_status(AgentStatus.IDLE, self.current_alias, self.sandbox_id, 0, 0,
                                    session_tokens=self._session_tokens)
@@ -275,6 +294,12 @@ class OperatorConsole(App):
             q("#prompt-model", Static).update(f"console · {self.current_alias}")
         except Exception:  # noqa: BLE001 - prompt box always exists on main layout
             pass
+        checks = [c for c in check_env(self.env) if c.label == "E2B_API_KEY"] + check_models(self.env)
+        self.preflight_checks = checks
+        self.missing_checks = [c for c in checks if not c.ok]
+        self.missing_labels = missing(checks)
+        self.missing = self.missing_labels
+        q(ChatPane).show_welcome({"checks": checks, "examples": EXAMPLES})
         if self.initial_session_title:
             q(ChatPane).add_progress(
                 f"Resumed session: {self.initial_session_title}")
@@ -282,12 +307,7 @@ class OperatorConsole(App):
                 self._replay_into(q(ChatPane), self._session_thread_id)
             except Exception:  # noqa: BLE001 - history is best-effort
                 pass
-        checks = [c for c in check_env(self.env) if c.label == "E2B_API_KEY"] + check_models(self.env)
-        self.preflight_checks = checks
-        self.missing_checks = [c for c in checks if not c.ok]
-        self.missing_labels = missing(checks)
-        self.missing = self.missing_labels
-        q(ChatPane).show_welcome({"checks": checks, "examples": EXAMPLES})
+        self._refresh_tabs()
         if self.missing_labels:
             self.notify(f"Missing: {', '.join(self.missing_labels)}", severity="warning")
         if self.initial_task:
@@ -341,6 +361,7 @@ class OperatorConsole(App):
         if isinstance(event, UserMessage):
             self._diff_shown.clear()
             self._store_to_thread("create_or_update", title=event.text[:60])
+            self._refresh_tabs()
             chat.add_user_message(event.text)
             chat.set_activity("Thinking…")
             self._run_started_at = time.monotonic()
@@ -607,29 +628,63 @@ class OperatorConsole(App):
             except Exception:  # noqa: BLE001
                 pass
 
-    def _on_session_picked(self, thread_id: str | None) -> None:
-        if not thread_id or self.session_store is None:
-            return
+    def _refresh_tabs(self) -> None:
         try:
-            row = self.session_store.get(thread_id)
-        except Exception:  # noqa: BLE001
-            row = None
-        if row is None:
-            self.notify("Session no longer exists", severity="warning")
+            widget = self.query_one("#session-tabs", SessionTabs)
+        except Exception:  # noqa: BLE001 - main screen may be unmounted
             return
+        tabs = []
+        for tid in self._open_threads:
+            label = "New session"
+            if self.session_store is not None:
+                try:
+                    row = self.session_store.get(tid)
+                except Exception:  # noqa: BLE001
+                    row = None
+                if row is not None and row.get("title"):
+                    label = str(row["title"])
+            tabs.append((tid, label))
+        widget.refresh_tabs(tabs, self._session_thread_id)
+
+    def _switch_blocked(self) -> bool:
+        if self.controller.status in (
+                AgentStatus.RUNNING, AgentStatus.AWAITING_APPROVAL, AgentStatus.CANCELLING):
+            self.notify("Run in progress — cancel it (ctrl+c) before switching tabs",
+                        severity="warning")
+            return True
+        return False
+
+    def _switch_session(self, thread_id: str | None) -> None:
+        if not thread_id or thread_id == self._session_thread_id:
+            return
+        if self._switch_blocked():
+            return
+        row = None
+        if self.session_store is not None:
+            try:
+                row = self.session_store.get(thread_id)
+            except Exception:  # noqa: BLE001
+                row = None
+            if row is None:
+                self.notify("Session no longer exists", severity="warning")
+                return
         if self.session_holder is not None:
-            self.session_holder["thread_id"] = row["thread_id"]
-            self.session_holder["sandbox_id"] = row.get("sandbox_id")
+            self.session_holder["thread_id"] = thread_id
+            self.session_holder["sandbox_id"] = row.get("sandbox_id") if row else self.session_holder.get("sandbox_id")
         self.controller.invalidate_runner()
-        self.sandbox_id = row.get("sandbox_id")
+        if row is not None:
+            self.sandbox_id = row.get("sandbox_id")
         self._diff_shown.clear()
         self._last_plan_key = None
+        if thread_id not in self._open_threads:
+            self._open_threads.append(thread_id)
         try:
             self.query_one(PlanPane).render_todos([])
         except Exception:  # noqa: BLE001 - main screen may be unmounted
             pass
-        self._session_tokens = (int(row.get("input_tokens") or 0)
-                                + int(row.get("output_tokens") or 0))
+        if row is not None:
+            self._session_tokens = (int(row.get("input_tokens") or 0)
+                                    + int(row.get("output_tokens") or 0))
         from console.widgets.home import HomeScreen as _HomeScreen
 
         # Replay checkpoint history: clear + render now when the main
@@ -637,23 +692,57 @@ class OperatorConsole(App):
         try:
             chat = self.query_one(ChatPane)
             chat.clear_history()
-            self._replay_into(chat, row["thread_id"])
+            self._replay_into(chat, thread_id)
         except Exception:  # noqa: BLE001 - main screen still mounting
-            self._pending_replay = row["thread_id"]
+            self._pending_replay = thread_id
         if isinstance(self.screen, _HomeScreen):
             self._enter_console("")
+        title = (row or {}).get("title") or thread_id
         try:
-            self.query_one(ChatPane).add_progress(
-                f"Resumed session: {row.get('title') or thread_id}")
+            self.query_one(ChatPane).add_progress(f"Resumed session: {title}")
         except Exception:  # noqa: BLE001 - main screen still mounting: queue it
-            self._pending_progress = f"Resumed session: {row.get('title') or thread_id}"
+            self._pending_progress = f"Resumed session: {title}"
+        self._refresh_tabs()
         self._refresh_status()
+
+    def _on_session_picked(self, thread_id: str | None) -> None:
+        if thread_id:
+            self._switch_session(thread_id)
+
+    def _cycle_tab(self, delta: int) -> None:
+        if len(self._open_threads) < 2 or self._switch_blocked():
+            return
+        current = self._session_thread_id
+        idx = self._open_threads.index(current) if current in self._open_threads else 0
+        target = self._open_threads[(idx + delta) % len(self._open_threads)]
+        self._switch_session(target)
+
+    def _close_active_tab(self) -> None:
+        current = self._session_thread_id
+        if current in self._open_threads and len(self._open_threads) <= 1:
+            self.notify("Last tab — use /new for a fresh session", severity="warning")
+            return
+        if self._switch_blocked():
+            return
+        if current in self._open_threads:
+            idx = self._open_threads.index(current)
+            del self._open_threads[idx]
+            target = self._open_threads[min(idx, len(self._open_threads) - 1)]
+        else:
+            target = self._open_threads[0] if self._open_threads else current
+        self._switch_session(target)
+        self._refresh_tabs()
 
     def _new_session(self) -> None:
         import uuid
 
+        if self._switch_blocked():
+            return
+        new_id = uuid.uuid4().hex
         if self.session_holder is not None:
-            self.session_holder["thread_id"] = uuid.uuid4().hex
+            self.session_holder["thread_id"] = new_id
+        if new_id not in self._open_threads:
+            self._open_threads.append(new_id)
         self.controller.invalidate_runner()
         self._diff_shown.clear()
         self._last_plan_key = None
@@ -663,9 +752,12 @@ class OperatorConsole(App):
         except Exception:  # noqa: BLE001
             pass
         try:
-            self.query_one(ChatPane).add_progress("New session")
-        except Exception:  # noqa: BLE001 - main screen may be unmounted: queue it
-            self._pending_progress = "New session"
+            chat = self.query_one(ChatPane)
+            chat.clear_history()
+            chat.show_welcome({"checks": self.preflight_checks, "examples": EXAMPLES})
+        except Exception:  # noqa: BLE001 - main screen may be unmounted; mount shows welcome
+            pass
+        self._refresh_tabs()
         self._refresh_status()
 
     def action_cancel_run(self) -> None:
