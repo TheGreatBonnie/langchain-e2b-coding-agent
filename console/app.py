@@ -738,26 +738,40 @@ class OperatorConsole(App):
         self._switch_session(target)
         self._refresh_tabs()
 
-    def _go_home(self) -> None:
-        """Switch to the home screen (wordmark + prompt) for a fresh session.
+    def _debug_log(self, msg: str) -> None:
+        try:
+            from console.session_store import state_dir
 
-        Deferred via call_next: switching screens from inside a click/submit
-        handler deadlocks against the outgoing screen's pump on the live
-        driver (the same hazard _enter_console documents for home->main)."""
+            path = state_dir() / "freeze-debug.log"
+            with path.open("a") as fh:
+                fh.write(f"{time.time():.3f} {msg}\n")
+        except Exception:  # noqa: BLE001 - diagnostics must never break the UI
+            pass
+
+    def _go_home(self) -> None:
+        """Switch to a FRESH home screen (wordmark + prompt) for a new session.
+
+        A new HomeScreen instance is minted per visit: re-switching to the
+        previously-removed instance wedges the live driver (remount of a
+        removed screen), even though the headless pilot tolerates it.
+        Deferred via call_next so the switch never runs inside the outgoing
+        screen's message handler (the hazard _enter_console documents)."""
         from console.widgets.home import HomeScreen as _HomeScreen
 
         if isinstance(self.screen, _HomeScreen):
             return
-        try:
-            self._home_screen.query_one("#home-input").text = ""
-        except Exception:  # noqa: BLE001 - home may not be mounted yet
-            pass
+        self._debug_log("go_home: minting fresh home screen")
+        home = _HomeScreen(self.preflight_checks, self.current_alias, EXAMPLES,
+                           project_name=self.project_selection.name)
+        self._home_screen = home
 
         def _switch() -> None:
-            logging.info("session-tabs: switching to home")
+            self._debug_log("go_home: switching")
             try:
-                self.switch_screen(self._home_screen)
+                self.switch_screen(home)
+                self._debug_log("go_home: switch_screen returned")
             except Exception as exc:  # noqa: BLE001 - already switching/closed
+                self._debug_log(f"go_home: switch failed: {exc!r}")
                 logging.warning("session-tabs: switch to home failed: %s", exc)
 
         try:
@@ -768,7 +782,7 @@ class OperatorConsole(App):
     def _new_session(self) -> None:
         import uuid
 
-        logging.info("session-tabs: _new_session entered")
+        self._debug_log("_new_session entered")
         if self._switch_blocked():
             return
         current = self._session_thread_id
