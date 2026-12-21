@@ -16,6 +16,7 @@
 - Credential precedence (OpenCode semantics): **saved connection > env var**. Existing `.env`-only Nebius behavior is preserved byte-for-byte at the env-pair level.
 - Keys are host-side only: never uploaded to E2B, never logged, never rendered back (lists show “connected” only); error text must never contain a key.
 - `/connect` keeps meaning “sandbox connection status”. The new command is `/provider` (registry entry in `console/commands.py`).
+- Built-in connect forms are **API-key-only** (OpenCode parity): endpoints live in the `PROVIDERS` registry; a Base URL field exists **only** in the Custom form. Nebius discovery fans out across its region endpoints and the cache stores a per-model base URL.
 - Model refs are `provider/model` (split on first `/`). Bare legacy aliases (`deepseek-pro`) still resolve as `nebius/<alias>` so saved sessions/`--continue` keep working. Intentional test-expectation changes (refs): `tests/test_models.py` key-set assertion, `tests/test_model_select.py` current/picked values, `tests/test_app_smoke.py` model-switch assertions (`/model deepseek-flash` still works as input; `sel.alias` becomes `"nebius/deepseek-flash"`). `DEFAULT_ALIAS` becomes `"nebius/deepseek-pro"` so constant-based assertions still pass.
 - One connection per provider in v1 (reconnect replaces the key). No OAuth, no native Anthropic/Google packages, no multi-account, no models.dev.
 - Stage only named files per commit; never `git add .`. `coding_agent.py` and `opencode.json` working-tree changes are the user’s — do not stage them. `docs/` is gitignored: `git add -f` for spec/plan files.
@@ -37,8 +38,8 @@
   - `SessionStore.save_connection(record: ConnectionRecord) -> None` — upsert by `provider_id`.
   - `SessionStore.connections() -> list[ConnectionRecord]` — all rows, `ORDER BY display_name`.
   - `SessionStore.delete_connection(provider_id: str) -> None` — deletes the connection **and** its `discovered_models` rows.
-  - `SessionStore.replace_discovered(provider_id: str, model_ids: Iterable[str]) -> None` — replaces that provider’s cache atomically.
-  - `SessionStore.discovered_models() -> dict[str, list[str]]` — provider_id → model ids (sorted).
+  - `SessionStore.replace_discovered(provider_id: str, models: Mapping[str, str]) -> None` — replaces that provider’s cache atomically; mapping is model_id → serving base_url.
+  - `SessionStore.discovered_models() -> dict[str, dict[str, str]]` — provider_id → {model_id: base_url}.
   - `SessionStore.toggle_favorite(model_ref: str) -> bool` — returns new state (True = now favorite).
   - `SessionStore.favorites() -> list[str]` — refs, oldest first.
   - `SessionStore.record_pick(model_ref: str) -> None` — upsert + prune to newest 20.
@@ -74,9 +75,9 @@ def test_connection_crud_and_replace(tmp_path):
 
 def test_discovered_replace_and_delete_cascades(tmp_path):
     s = _store(tmp_path)
-    s.replace_discovered("openrouter", ["a/b", "c/d"])
-    s.replace_discovered("openrouter", ["e/f"])
-    assert s.discovered_models() == {"openrouter": ["e/f"]}
+    s.replace_discovered("openrouter", {"a/b": "https://x/v1", "c/d": "https://x/v1"})
+    s.replace_discovered("openrouter", {"e/f": "https://y/v1"})
+    assert s.discovered_models() == {"openrouter": {"e/f": "https://y/v1"}}
     s.save_connection(ConnectionRecord("openrouter", "OpenRouter", "builtin", "https://x/v1", "k"))
     s.delete_connection("openrouter")
     assert s.connections() == [] and s.discovered_models() == {}
@@ -129,7 +130,7 @@ CREATE TABLE IF NOT EXISTS connections (
     provider_id TEXT PRIMARY KEY, display_name TEXT, kind TEXT,
     base_url TEXT, api_key TEXT, created_at REAL, updated_at REAL);
 CREATE TABLE IF NOT EXISTS discovered_models (
-    provider_id TEXT, model_id TEXT, fetched_at REAL,
+    provider_id TEXT, model_id TEXT, base_url TEXT, fetched_at REAL,
     PRIMARY KEY(provider_id, model_id));
 CREATE TABLE IF NOT EXISTS favorites (
     model_ref TEXT PRIMARY KEY, created_at REAL);
@@ -189,11 +190,12 @@ git commit -m "feat(console): connection store tables (connections/discovered/fa
 **Interfaces:**
 - Consumes: `ConnectionRecord` (Task 1).
 - Produces:
-  - `ProviderSpec(id: str, name: str, default_base_url: str, env_keys: tuple[str, ...])` frozen dataclass.
-  - `PROVIDERS: dict[str, ProviderSpec]` with exactly `nebius` (`https://api.tokenfactory.uk-south1.nebius.com/v1`, `("NEBIUS_API_KEY",)`), `openrouter` (`https://openrouter.ai/api/v1`, `("OPENROUTER_API_KEY",)`), `openai` (`https://api.openai.com/v1`, `("OPENAI_API_KEY",)`).
+  - `ProviderSpec(id: str, name: str, endpoints: tuple[str, ...], env_keys: tuple[str, ...])` frozen dataclass.
+  - `PROVIDERS: dict[str, ProviderSpec]` with exactly `nebius` (endpoints = the three Token Factory region bases uk-south1/us-north1/eu-south1, `("NEBIUS_API_KEY",)`), `openrouter` (`("https://openrouter.ai/api/v1",)`, `("OPENROUTER_API_KEY",)`), `openai` (`("https://api.openai.com/v1",)`, `("OPENAI_API_KEY",)`).
+  - `provider_endpoints(provider_id: str, env) -> tuple[str, ...]` — registry endpoints; for `nebius`, a set `NEBIUS_BASE_URL` env value is prepended (deduped, trailing slash stripped).
   - `ModelSpec` gains `provider_id: str = "nebius"` and `api_key: str | None = None` (defaults keep every existing construction valid).
   - `DEFAULT_ALIAS = "nebius/deepseek-pro"`.
-  - `discover(env, connections=(), discovered=None) -> dict[str, ModelSpec]` — keys are refs. Curated Nebius entries as today (refs `nebius/<alias>`, region bases preserved); then, for each `ConnectionRecord`, discovered models from `discovered[provider_id]` become specs (`alias=ref`, `model=upstream id`, `base_url=record.base_url`, `api_key=record.api_key`, `api_key_env=` first env key of the builtin or `""` for customs). Curated wins on ref collision. Pure: no I/O, no network.
+  - `discover(env, connections=(), discovered=None) -> dict[str, ModelSpec]` — keys are refs; `discovered` is `Mapping[provider_id, Mapping[model_id, base_url]]`. Curated Nebius entries as today (refs `nebius/<alias>`, region bases preserved); then, for each `ConnectionRecord`, discovered models become specs (`alias=ref`, `model=upstream id`, `base_url=` the cached per-model base, `api_key=record.api_key`, `api_key_env=` first env key of the builtin or `""` for customs). Curated wins on ref collision. Pure: no I/O, no network.
   - `resolve(ref, env, connections=(), discovered=None) -> ModelSpec` — accepts refs and bare legacy aliases (`deepseek-pro` → `nebius/deepseek-pro`); `UnknownModelError` lists valid refs.
   - `build_chat_model(spec, env)`: `key = spec.api_key or env.get(spec.api_key_env)`; missing-key error keeps the env var name in the message and adds `run /provider to connect {spec.provider_id}`.
 
@@ -213,10 +215,29 @@ def test_discover_merges_connections_and_discovered():
     conn = ConnectionRecord("openrouter", "OpenRouter", "builtin",
                             "https://openrouter.ai/api/v1", "sk-or")
     specs = discover(ENV, connections=[conn],
-                     discovered={"openrouter": ["anthropic/claude-x", "deepseek/deepseek-chat"]})
+                     discovered={"openrouter": {"anthropic/claude-x": "https://openrouter.ai/api/v1",
+                                                "deepseek/deepseek-chat": "https://openrouter.ai/api/v1"}})
     assert specs["openrouter/anthropic/claude-x"].model == "anthropic/claude-x"
     assert specs["openrouter/anthropic/claude-x"].api_key == "sk-or"
     assert specs["openrouter/deepseek/deepseek-chat"].base_url == "https://openrouter.ai/api/v1"
+
+
+def test_discovered_nebius_models_keep_their_region_base():
+    from console.models import ConnectionRecord
+    conn = ConnectionRecord("nebius", "Nebius Token Factory", "builtin",
+                            "https://api.tokenfactory.uk-south1.nebius.com/v1", "k")
+    specs = discover({}, connections=[conn], discovered={"nebius": {
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017": "https://api.tokenfactory.us-north1.nebius.com/v1",
+        "zai-org/GLM-5.3-Flash": "https://api.tokenfactory.eu-south1.nebius.com/v1"}})
+    assert specs["nebius/deepseek-ai/DeepSeek-V4.1-Flash-1017"].base_url.endswith("us-north1.nebius.com/v1")
+    assert specs["nebius/zai-org/GLM-5.3-Flash"].base_url.endswith("eu-south1.nebius.com/v1")
+
+
+def test_provider_endpoints_put_env_override_first():
+    from console.models import PROVIDERS, provider_endpoints
+    assert provider_endpoints("nebius", {}) == PROVIDERS["nebius"].endpoints
+    eps = provider_endpoints("nebius", {"NEBIUS_BASE_URL": "https://custom.example/v1/"})
+    assert eps[0] == "https://custom.example/v1" and len(eps) == 4
 
 
 def test_resolve_accepts_ref_and_bare_legacy_alias():
@@ -248,20 +269,32 @@ DEFAULT_ALIAS = "nebius/deepseek-pro"
 class ProviderSpec:
     id: str
     name: str
-    default_base_url: str
+    endpoints: tuple[str, ...]   # primary first; discovery tries in order
     env_keys: tuple[str, ...]
 
+_NEVER = "https://api.tokenfactory.{region}.nebius.com/v1"
 PROVIDERS: dict[str, ProviderSpec] = {
-    "nebius": ProviderSpec("nebius", "Nebius Token Factory",
-                           "https://api.tokenfactory.uk-south1.nebius.com/v1",
-                           ("NEBIUS_API_KEY",)),
+    "nebius": ProviderSpec("nebius", "Nebius Token Factory", (
+        _NEVER.format(region="uk-south1"),
+        _NEVER.format(region="us-north1"),
+        _NEVER.format(region="eu-south1"),
+    ), ("NEBIUS_API_KEY",)),
     "openrouter": ProviderSpec("openrouter", "OpenRouter",
-                               "https://openrouter.ai/api/v1",
+                               ("https://openrouter.ai/api/v1",),
                                ("OPENROUTER_API_KEY",)),
     "openai": ProviderSpec("openai", "OpenAI",
-                           "https://api.openai.com/v1",
+                           ("https://api.openai.com/v1",),
                            ("OPENAI_API_KEY",)),
 }
+
+
+def provider_endpoints(provider_id: str, env) -> tuple[str, ...]:
+    eps = PROVIDERS[provider_id].endpoints
+    if provider_id == "nebius":
+        override = (env.get("NEBIUS_BASE_URL") or "").strip().rstrip("/")
+        if override and override not in eps:
+            return (override, *eps)
+    return eps
 ```
 
 `ModelSpec` gains the two defaulted fields. `discover()`:
@@ -281,11 +314,11 @@ def discover(env, connections=(), discovered=None):
     for conn in connections:
         builtin = PROVIDERS.get(conn.provider_id)
         env_key = builtin.env_keys[0] if builtin else ""
-        for model_id in discovered.get(conn.provider_id, []):
+        for model_id, base in discovered.get(conn.provider_id, {}).items():
             ref = f"{conn.provider_id}/{model_id}"
             if ref in specs:  # curated wins (Nebius region bases)
                 continue
-            specs[ref] = ModelSpec(ref, model_id, conn.base_url.rstrip("/"),
+            specs[ref] = ModelSpec(ref, model_id, base.rstrip("/"),
                                    api_key_env=env_key, provider_id=conn.provider_id,
                                    api_key=conn.api_key)
     return specs
@@ -332,6 +365,7 @@ git commit -m "feat(console): provider registry + discover() merge of saved conn
 - Produces:
   - `class ProviderDiscoveryError(Exception)` with `.status: int | None` and message free of the API key.
   - `fetch_models(base_url: str, api_key: str, *, timeout: float = 10.0, opener=None) -> list[str]` — `GET {base_url.rstrip('/')}/models`, header `Authorization: Bearer <key>`; parses `{"data": [{"id": …}, …]}`; returns sorted unique ids. `opener(url, headers, timeout) -> bytes` is injectable for tests (default: `urllib.request.urlopen` with a built `Request`). Raises `ProviderDiscoveryError` on HTTP error, timeout/URL error, malformed JSON, or an empty id list.
+  - `fetch_models_multi(endpoints: Iterable[str], api_key: str, *, timeout: float = 10.0, opener=None) -> dict[str, str]` — tries `fetch_models` on each endpoint in order, unions into model_id → serving base (first endpoint wins duplicates); per-endpoint failures tolerated if ≥1 succeeds; raises the first endpoint’s `ProviderDiscoveryError` only when every endpoint fails. This is the Nebius multi-region path.
 
 - [ ] **Step 1: Write failing tests**
 
@@ -373,6 +407,40 @@ def test_fetch_models_rejects_empty_and_malformed():
         fetch_models("https://h/v1", "k", opener=_opener({"data": []}))
     with pytest.raises(ProviderDiscoveryError):
         fetch_models("https://h/v1", "k", opener=lambda u, h, t: b"not json")
+
+
+def test_fetch_models_multi_unions_regions_and_tolerates_partial_failure():
+    from console.connections import fetch_models_multi
+
+    def by_region(url, headers, timeout):
+        if "eu-south1" in url:
+            raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, None)
+        region = "uk-south1" if "uk-south1" in url else "us-north1"
+        payload = {"uk-south1": ["shared", "uk-only"],
+                   "us-north1": ["shared", "us-only"]}[region]
+        return json.dumps({"data": [{"id": m} for m in payload]}).encode()
+
+    found = fetch_models_multi(
+        ["https://api.tokenfactory.uk-south1.nebius.com/v1",
+         "https://api.tokenfactory.us-north1.nebius.com/v1",
+         "https://api.tokenfactory.eu-south1.nebius.com/v1"],
+        "k", opener=by_region)
+    assert found == {
+        "shared": "https://api.tokenfactory.uk-south1.nebius.com/v1",  # first wins
+        "uk-only": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+        "us-only": "https://api.tokenfactory.us-north1.nebius.com/v1",
+    }
+
+
+def test_fetch_models_multi_all_fail_raises_first_error():
+    from console.connections import fetch_models_multi
+
+    def boom(url, headers, timeout):
+        raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, None)
+
+    with pytest.raises(ProviderDiscoveryError) as exc:
+        fetch_models_multi(["https://a/v1", "https://b/v1"], "k", opener=boom)
+    assert exc.value.status == 401 and "https://a/v1" in str(exc.value)
 ```
 
 - [ ] **Step 2: Run to verify failure**
@@ -421,6 +489,26 @@ def fetch_models(base_url, api_key, *, timeout=10.0, opener=None):
     if not ids:
         raise ProviderDiscoveryError(f"provider at {url} returned no models")
     return ids
+
+
+def fetch_models_multi(endpoints, api_key, *, timeout=10.0, opener=None):
+    """Try each endpoint; union model_id -> serving base (first wins).
+
+    Raises the first endpoint's error only when every endpoint fails."""
+    found: dict[str, str] = {}
+    first_error: ProviderDiscoveryError | None = None
+    for base in endpoints:
+        try:
+            ids = fetch_models(base, api_key, timeout=timeout, opener=opener)
+        except ProviderDiscoveryError as exc:
+            if first_error is None:
+                first_error = exc
+            continue
+        for model_id in ids:
+            found.setdefault(model_id, base.rstrip("/"))
+    if not found:
+        raise first_error or ProviderDiscoveryError("no endpoints configured")
+    return found
 ```
 
 - [ ] **Step 4: Run tests**
@@ -445,11 +533,11 @@ git commit -m "feat(console): GET /models discovery client (stdlib urllib, injec
 - Test: `tests/test_provider_select.py` (create, pilot-based)
 
 **Interfaces:**
-- Consumes: `PROVIDERS`, `ConnectionRecord` (Tasks 1–2); `fetch_models`, `ProviderDiscoveryError` (Task 3); store methods `save_connection`, `replace_discovered`, `delete_connection` (Task 1).
+- Consumes: `PROVIDERS`, `ConnectionRecord`, `provider_endpoints` (Tasks 1–2); `fetch_models_multi`, `ProviderDiscoveryError` (Task 3); store methods `save_connection`, `replace_discovered`, `delete_connection` (Task 1).
 - Produces:
   - `ProviderRow(provider_id, name, base_url, kind, connected)` frozen dataclass in the widget module.
-  - `ProviderSelectScreen(rows: list[ProviderRow], *, store, env, fetch_models_fn=fetch_models)` — palette modal modeled on `ModelSelectScreen`. Groups: *Popular* (builtin rows, registry order), *Custom* (custom rows), plus a trailing `+ Custom provider…` row (id `__custom__`). Connected rows prefixed `✓ `. Enter on unconnected → pushes `ProviderConnectScreen`; Enter on connected → pushes `ProviderAccountScreen`. Dismisses with the provider id string on successful connect, `"__custom__"` never escapes (handled internally), `None` on cancel.
-  - `ProviderConnectScreen(provider_id, name, base_url, *, kind, store, env, fetch_models_fn)` — title `Connect <name>`; fields: Name (custom only), API key (password `Input`, id `provider-key`), Base URL (id `provider-base`, prefilled). Empty key + env credential present → uses the env key (placeholder hints “env key present — leave blank to use it”). Submit: `await asyncio.to_thread(fetch_models_fn, base, key)`; success → `store.save_connection(ConnectionRecord(...))` + `store.replace_discovered(...)`, dismiss(provider_id); `ProviderDiscoveryError` → inline `Static` error (id `provider-error`), nothing saved. Busy state: disable submit, label `Connecting…`.
+  - `ProviderSelectScreen(rows: list[ProviderRow], *, store, env, fetch_models_fn=fetch_models_multi)` — palette modal modeled on `ModelSelectScreen`. Groups: *Popular* (builtin rows, registry order), *Custom* (custom rows), plus a trailing `+ Custom provider…` row (id `__custom__`). Connected rows prefixed `✓ `. Enter on unconnected → pushes `ProviderConnectScreen`; Enter on connected → pushes `ProviderAccountScreen`. Dismisses with the provider id string on successful connect, `"__custom__"` never escapes (handled internally), `None` on cancel.
+  - `ProviderConnectScreen(provider_id, name, *, kind, store, env, fetch_models_fn)` — title `Connect <name>`. **Builtins: API key only** (password `Input`, id `provider-key`, no Base URL field — endpoints from `provider_endpoints(provider_id, env)`). **Custom only:** Name (`provider-name`) + API key + Base URL (`provider-base`) fields. Empty key + env credential present → uses the env key (placeholder hints “env key present — leave blank to use it”). Submit: `await asyncio.to_thread(fetch_models_fn, endpoints, key)` where endpoints is the registry tuple (builtin) or `(base,)` (custom); success → `store.save_connection(ConnectionRecord(provider_id, name, kind, endpoints[0], key))` + `store.replace_discovered(provider_id, models_dict)`, dismiss(provider_id); `ProviderDiscoveryError` → inline `Static` error (id `provider-error`), nothing saved. Busy state: disable submit, label `Connecting…`.
   - `ProviderAccountScreen(provider_id, name)` — dismisses `"replace"` or `"disconnect"`; the select screen acts: replace → `ProviderConnectScreen` (same provider, current base prefilled); disconnect → `store.delete_connection`, dismiss(provider_id) is **not** used — instead it pops back to the list with refreshed rows. (List refresh: rebuild options after popping.)
   - Command registry gains `CommandInfo("provider", "Connect a model provider (API key)")` placed after `models`. Parsing needs no change (`_BY_NAME`).
   - Slug for custom ids: lowercase, `[^a-z0-9]+` → `-`, strip `-`; empty → `"custom"`; collision with an existing row id → append `-2`, `-3`, …
@@ -475,7 +563,7 @@ async def test_connect_form_saves_key_and_discovered_models(tmp_path):
         def on_mount(self):
             self.push_screen(
                 ProviderSelectScreen(rows, store=store, env={},
-                                     fetch_models_fn=lambda b, k: ["m1", "m2"]),
+                                     fetch_models_fn=lambda eps, k: {m: eps[0] for m in ("m1", "m2")}),
                 lambda r: setattr(self, "result", r))
 
     app = A()
@@ -491,7 +579,9 @@ async def test_connect_form_saves_key_and_discovered_models(tmp_path):
     conns = {c.provider_id: c for c in store.connections()}
     assert conns["openrouter"].api_key == "sk-or-test"
     assert conns["openrouter"].base_url == "https://openrouter.ai/api/v1"
-    assert store.discovered_models() == {"openrouter": ["m1", "m2"]}
+    assert store.discovered_models() == {
+        "openrouter": {"m1": "https://openrouter.ai/api/v1",
+                       "m2": "https://openrouter.ai/api/v1"}}
     store.close()
 
 
@@ -500,7 +590,7 @@ async def test_connect_form_failure_saves_nothing(tmp_path):
     store = SessionStore(tmp_path / "s.db")
     rows = provider_rows(PROVIDERS, [], set())
 
-    def reject(base, key):
+    def reject(endpoints, key):
         raise ProviderDiscoveryError(
             "provider rejected the key (HTTP 401) at https://openrouter.ai/api/v1/models",
             status=401)
@@ -535,7 +625,7 @@ Follow `model_select.py` structure exactly (palette-modal classes, search Input 
 
 ```python
 def provider_rows(providers, custom_records, connected_ids) -> list[ProviderRow]:
-    rows = [ProviderRow(p.id, p.name, p.default_base_url, "builtin", p.id in connected_ids)
+    rows = [ProviderRow(p.id, p.name, p.endpoints[0], "builtin", p.id in connected_ids)
             for p in providers.values()]
     rows += [ProviderRow(c.provider_id, c.display_name, c.base_url, "custom", True)
              for c in custom_records]
@@ -550,7 +640,8 @@ with Vertical(id="provider-connect"):
     if self.kind == "custom":
         yield Input(placeholder="Name", id="provider-name", classes="modal-search")
     yield Input(placeholder=key_hint, id="provider-key", password=True, classes="modal-search")
-    yield Input(value=self.base_url, id="provider-base", classes="modal-search")
+    if self.kind == "custom":
+        yield Input(placeholder="Base URL", id="provider-base", classes="modal-search")
     yield Static("", id="provider-error")
     yield Button("Submit", id="provider-submit")
 ```
@@ -563,15 +654,21 @@ async def _submit(self):
     if not key:
         key = next((self.env.get(k, "") for k in env_keys_for(self.provider_id)
                     if self.env.get(k)), "")
-    base = self.query_one("#provider-base", Input).value.strip()
-    if not key or not base:
-        self._show_error("API key and base URL are required"); return
+    if self.kind == "custom":
+        base = self.query_one("#provider-base", Input).value.strip()
+        endpoints = (base,) if base else ()
+    else:
+        endpoints = provider_endpoints(self.provider_id, self.env)
+    if not key or not endpoints:
+        self._show_error("API key is required" if not key
+                         else "Base URL is required"); return
     try:
-        models = await asyncio.to_thread(self.fetch_models_fn, base, key)
+        models = await asyncio.to_thread(self.fetch_models_fn, endpoints, key)
     except ProviderDiscoveryError as exc:
         self._show_error(str(exc)); return
-    self.store.save_connection(ConnectionRecord(pid, name, kind, base, key))
-    self.store.replace_discovered(pid, models)
+    self.store.save_connection(ConnectionRecord(
+        self.provider_id, self.name, self.kind, endpoints[0], key))
+    self.store.replace_discovered(self.provider_id, models)
     self.dismiss(self.provider_id)
 ```
 
@@ -619,7 +716,8 @@ async def test_picker_recent_first_and_ctrl_f_toggles_highlighted():
     from console.models import ConnectionRecord
     conn = ConnectionRecord("openrouter", "OpenRouter", "builtin",
                             "https://openrouter.ai/api/v1", "k")
-    specs = discover(ENV, connections=[conn], discovered={"openrouter": ["x"]})
+    specs = discover(ENV, connections=[conn],
+                     discovered={"openrouter": {"x": "https://openrouter.ai/api/v1"}})
     toggled = []
 
     class A(App):
@@ -712,7 +810,7 @@ git commit -m "feat(console): model picker — provider groups, Recent/Favorites
 - Consumes: Tasks 1–5 (`discover(env, connections, discovered)`, `resolve(...)` same extras, `provider_rows`, `ProviderSelectScreen`, store API).
 - Produces:
   - `OperatorConsole._refresh_models()` — reloads `self._connections`/`self._discovered` from `self.session_store` (guarded try/except → `[]`/`{}`), sets `self.models = discover(self.env, self._connections, self._discovered)`, and if `self.selection.alias` is not in models, sets it to the preference order: `DEFAULT_ALIAS`, then sorted `nebius/…` refs, then refs in `PROVIDERS` order, then sorted remaining refs. Called in `__init__` (replacing the bare `discover(self.env)` line) and after every provider-screen dismissal that reports a change.
-  - `OperatorConsole._open_provider(from_picker: bool = False)` — builds rows via `provider_rows(PROVIDERS, custom_connections, connected_ids)` where customs = `[c for c in self._connections if c.kind == "custom"]`, connected = `{c.provider_id …}`; pushes `ProviderSelectScreen(rows, store=…, env=…, fetch_models_fn=…)` with result callback `_on_provider_done(from_picker)`: refresh models, notify `Connected <id>` when the dismissed value is a provider id present in connections, and if `from_picker` and a connection succeeded, reopen the model picker. Env-only degradation: if `self.session_store is None`, notify `Provider connections unavailable (no session store)` and return.
+  - `OperatorConsole._open_provider(from_picker: bool = False)` — builds rows via `provider_rows(PROVIDERS, custom_connections, connected_ids)` where customs = `[c for c in self._connections if c.kind == "custom"]`, connected = `{c.provider_id …}`; pushes `ProviderSelectScreen(rows, store=…, env=…, fetch_models_fn=fetch_models_multi)` with result callback `_on_provider_done()`: refresh models, notify `Connected <id> — N models available`, and open the model picker with refreshed specs — on successful connect from **either** entry point (direct `/provider` or picker `ctrl+a`, so the new provider group is visible immediately, OpenCode-style). Env-only degradation: if `self.session_store is None`, notify `Provider connections unavailable (no session store)` and return.
   - `/model` with no arg pushes `ModelSelectScreen(self.models, self.current_alias, favorites=store.favorites(), recent=store.recent_picks(), on_toggle_favorite=lambda ref: store.toggle_favorite(ref))` (all guarded).
   - `_on_model_picked(ref)`: `"__connect__"` → `_open_provider(from_picker=True)`; a real ref → `_apply_model(ref)` + guarded `store.record_pick(ref)`.
   - `_change_model(alias)` resolves via `resolve(alias, self.env, self._connections, self._discovered)` and applies `spec.alias`; empty-catalog messages read `No models available — run /provider to connect a provider or set NEBIUS_* in .env` (also in `_list_models` and home `_show_catalog`).
@@ -741,7 +839,8 @@ ENV_NEBIUS = {
 def test_check_models_accepts_stored_connections_without_env():
     conn = ConnectionRecord("openrouter", "OpenRouter", "builtin",
                             "https://openrouter.ai/api/v1", "k")
-    checks = check_models({}, connections=[conn], discovered={"openrouter": ["x/y"]})
+    checks = check_models({}, connections=[conn],
+                          discovered={"openrouter": {"x/y": "https://openrouter.ai/api/v1"}})
     catalog = next(c for c in checks if c.label == "model catalog")
     assert catalog.ok and "openrouter/x/y" in catalog.detail
 
@@ -751,7 +850,7 @@ async def test_provider_command_opens_screen_and_ref_model_switches(tmp_path):
     store = SessionStore(tmp_path / "s.db")
     store.save_connection(ConnectionRecord("openrouter", "OpenRouter", "builtin",
                                            "https://openrouter.ai/api/v1", "k"))
-    store.replace_discovered("openrouter", ["x/y"])
+    store.replace_discovered("openrouter", {"x/y": "https://openrouter.ai/api/v1"})
     sel = ModelSelection("nebius/deepseek-pro")
     app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS,
                           model_selection=sel, session_store=store)
@@ -845,4 +944,4 @@ git commit -m "docs: document /provider connections (env still supported, saved 
 
 - Spec §3.1 registry/refs/precedence → Tasks 1–2; §3.2 schema → Task 1; §3.3 discovery/validation + Nebius-region caveat → Task 3 (+ curated fallback in Task 2); §3.4 screens → Task 4; §3.5 picker → Task 5; §3.6 wiring/preflight/demo → Task 6; §3.7 security → Tasks 1/3/4 constraints + Task 7 review; §6 acceptance → per-task tests + Task 7 live smoke. §5 out-of-scope items appear in Global Constraints.
 - No placeholders: every test/code step contains concrete code or explicit pilot wiring instructions tied to named widget ids.
-- Type consistency: `ConnectionRecord`, `ProviderSpec`/`PROVIDERS`, `discover(env, connections, discovered)`, `resolve(...)`, `fetch_models`/`ProviderDiscoveryError`, store method names, and screen constructor signatures are identical across tasks.
+- Type consistency: `ConnectionRecord`, `ProviderSpec`/`PROVIDERS`/`provider_endpoints`, `discover(env, connections, discovered)` with `discovered: Mapping[provider_id, Mapping[model_id, base_url]]`, `resolve(...)`, `fetch_models`/`fetch_models_multi`/`ProviderDiscoveryError`, store method names, and screen constructor signatures are identical across tasks. Built-in connect forms are API-key-only; Base URL field exists only for Custom (spec revision, user-confirmed 2026-12-21).

@@ -1,7 +1,7 @@
 # Provider Connections (`/provider`) — Design
 
 - **Date:** 2026-12-21
-- **Status:** Approved by user 2026-12-21 (“Looks good”) after spec review; implementation plan follows.
+- **Status:** Approved by user 2026-12-21 (“Looks good”) after spec review; implementation plan follows. **Revised same day (user-confirmed):** built-in connect forms are API-key-only (like OpenCode); endpoints live in the provider registry, Nebius discovery fans out across its regions, and the discovered-model cache stores a per-model base URL.
 - **Scope:** Add OpenCode-style “connect an integration” to the Textual operator console: in-TUI provider connection (API-key entry), persisted credentials, live model discovery, and picker upgrades — for OpenAI-compatible providers only.
 
 ## 1. Context
@@ -32,6 +32,7 @@ OpenCode separates three layers:
 | 4 | Model source | **Live discovery + curated fallback.** `GET {base_url}/models` on connect, cached in DB; Nebius’s five curated aliases remain as fallback/enrichment; last-good list survives discovery failure. |
 | 5 | Picker extras | **All three in v1:** `ctrl+a` connect-from-picker, `ctrl+f` favorite toggle, Recent group. |
 | 6 | Custom providers | **Built-in code registry + `/provider` Custom form** (name, base URL, API key) stored in SQLite. No new config-file format. |
+| 7 | Built-in form fields (revision) | **API key only** for built-in providers — endpoints are registry metadata, exactly as OpenCode’s catalog carries them. The Base URL field appears **only** in the Custom form (no known endpoint exists there). |
 
 Rejected: Nebius-only key capture (adds no providers/models); full OpenCode parity — models.dev catalog, OAuth/device flows, native Anthropic/Google packages, multi-account (disproportionate for a personal tool); writing keys back to `.env` (git-adjacent leak risk); OS keychain (extra dependency/failure modes); curated-only model lists (OpenRouter-scale catalogs rot).
 
@@ -43,11 +44,13 @@ Rejected: Nebius-only key capture (adds no providers/models); full OpenCode pari
 
 Add a frozen `ProviderSpec` registry (data only, still dependency-free):
 
-| id | Display name | Default base URL | Credential env (ordered) |
-|----|--------------|------------------|--------------------------|
-| `nebius` | Nebius Token Factory | `https://api.tokenfactory.uk-south1.nebius.com/v1` | `NEBIUS_API_KEY` |
+| id | Display name | Endpoints (tried in order) | Credential env (ordered) |
+|----|--------------|-----------------------------|--------------------------|
+| `nebius` | Nebius Token Factory | `uk-south1`, `us-north1`, `eu-south1` Token Factory `/v1` bases (full URLs in code; `NEBIUS_BASE_URL` env, when set, is tried first) | `NEBIUS_API_KEY` |
 | `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
 | `openai` | OpenAI | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+
+`ProviderSpec` carries `endpoints: tuple[str, ...]` (primary first). Helper `provider_endpoints(provider_id, env)` returns the registry endpoints with the `NEBIUS_BASE_URL` env override prepended for Nebius (deduped) — region/proxy flexibility stays available via env, without a form field.
 
 Custom providers are registry entries materialized from stored connections (`kind="custom"`, slug id derived from the name, user-supplied base URL).
 
@@ -55,9 +58,9 @@ Custom providers are registry entries materialized from stored connections (`kin
 
 `discover()` merge order (pure function over its inputs, unit-testable):
 
-1. **Curated/env specs** — today’s exact Nebius behavior (env model/base pairs → region-bound aliases). Existing tests must pass unchanged.
+1. **Curated/env specs** — today’s exact Nebius env-pair behavior (model/base pairs → region-bound aliases); only the catalog keys become refs (bare aliases still resolve).
 2. **Custom providers** from stored connections.
-3. **Discovered models** from the DB cache for every provider that has a saved connection *or* an env credential, keyed `provider/<upstream model id>`, using that provider’s base URL and resolved key.
+3. **Discovered models** from the DB cache for every provider with a saved connection, keyed `provider/<upstream model id>`, each spec carrying the **per-model base URL stored in the cache** (the endpoint that served it) and the connection’s resolved key.
 4. Deduplication: a curated spec wins over a discovered one with the same ref (preserves Nebius region bases).
 
 Credential precedence per provider (mirrors OpenCode): **saved connection > env var**. `build_chat_model()` resolves `spec.api_key or env[spec.api_key_env]` and its error now points at `/provider` (“run /provider to connect … or set … in .env”). It remains the only construction point; no new LangChain classes or dependencies.
@@ -68,28 +71,28 @@ If, after a refresh, the current selection is absent from the catalog, fall back
 
 New tables in the existing `sessions.db`:
 
-- `connections(provider_id PK, display_name, kind /*builtin|custom*/, base_url, api_key, created_at, updated_at)`
-- `discovered_models(provider_id, model_id, fetched_at, PK(provider_id, model_id))`
+- `connections(provider_id PK, display_name, kind /*builtin|custom*/, base_url /*primary endpoint*/, api_key, created_at, updated_at)`
+- `discovered_models(provider_id, model_id, base_url, fetched_at, PK(provider_id, model_id))` — `base_url` is the endpoint that served that model (matters for multi-region Nebius)
 - `favorites(model_ref PK, created_at)`
 - `recent_picks(model_ref PK, picked_at)` — upsert on pick, pruned to the newest 20
 
-Store API: `save_connection`, `get_connection(s)`, `delete_connection`, `replace_discovered(provider_id, model_ids)`, `discovered(provider_id)`, `toggle_favorite(model_ref)`, `favorites()`, `record_pick(model_ref)`, `recent(limit)`. On DB creation/chmod, set the file to `0600`. Storage failures degrade like the checkpointer does today (in-memory lossy store + warning) — persistence must never block a run. One connection per provider (PK) implements assumption (c); disconnect = row delete (+ its discovered models).
+Store API: `save_connection`, `get_connection(s)`, `delete_connection`, `replace_discovered(provider_id, models: Mapping[model_id, base_url])`, `discovered_models() -> dict[provider_id, dict[model_id, base_url]]`, `toggle_favorite(model_ref)`, `favorites()`, `record_pick(model_ref)`, `recent(limit)`. On DB creation/chmod, set the file to `0600`. Storage failures degrade like the checkpointer does today (in-memory lossy store + warning) — persistence must never block a run. One connection per provider (PK) implements assumption (c); disconnect = row delete (+ its discovered models).
 
 ### 3.3 Discovery & validation (`console/connections.py`)
 
-`fetch_models(base_url, api_key) -> list[str]` using **stdlib `urllib.request`** in a worker thread (`asyncio.to_thread` from the TUI; no new dependency): `GET {base_url}/models` with `Authorization: Bearer <key>`, 10s timeout, parse the OpenAI shape `{"data": [{"id": …}]}`. Failures raise `ConnectionError`-style carrying HTTP status and a body snippet; the API key is never included in messages/logs.
+`fetch_models(base_url, api_key) -> list[str]` using **stdlib `urllib.request`** in a worker thread (`asyncio.to_thread` from the TUI; no new dependency): `GET {base_url}/models` with `Authorization: Bearer <key>`, 10s timeout, parse the OpenAI shape `{"data": [{"id": …}]}`. Failures raise `ProviderDiscoveryError` carrying HTTP status; the API key is never included in messages/logs.
 
-Nebius caveat (accepted risk): curated aliases are region-bound (uk-south1/us-north1/eu-south1). Discovery runs against the provider’s configured base URL (the form’s field, region-editable); if a key’s region returns a subset or errors, the curated five remain available from env pairs — discovery failure never empties the picker.
+`fetch_models_multi(endpoints, api_key) -> dict[str, str]` (model_id → serving base_url) tries each endpoint in order and unions the results (first endpoint wins for duplicate ids). Per-endpoint failures are tolerated when at least one endpoint succeeds; it raises only when **every** endpoint fails (surfacing the first endpoint’s error). This is the Nebius path: one key-only submit fans out across uk-south1/us-north1/eu-south1, so models served from any region land in one picker group, each routed back to its own region base. The curated `.env` aliases remain as fallback, so discovery failure never empties the picker.
 
 ### 3.4 `/provider` screens (new `console/widgets/provider_select.py`)
 
 Palette style consistent with `model_select.py` (search header + `esc`, grouped rows, slate highlight, footer hints):
 
 - **List screen** — groups: *Popular* (built-ins in registry order) then *Custom* (user providers), connected ones marked `✓`. Search filters by name/id. Enter on an unconnected provider → connect form; enter on a connected one → account actions (**Replace key**, **Disconnect**).
-- **Connect form screen** — title `Connect <name>`; fields: `API key` (password-masked `Input`), `Base URL` (prefilled with the provider default, editable — custom providers require it; Nebius users can pick a region). Submit runs validation+discovery off-loop with a “Connecting…” state: success → save connection + discovered models, dismiss with the provider id; failure → inline error text, nothing saved, form stays open.
+- **Connect form screen** — title `Connect <name>`. **Built-in providers: API key only** (password-masked `Input` + Submit — endpoints come from the registry via `provider_endpoints()`; this matches OpenCode’s Nebius form exactly). **Custom providers only:** Name + API key + Base URL fields (no known endpoint exists). Submit runs validation+discovery off-loop with a “Connecting…” state: success → save connection (primary endpoint recorded) + per-model discovered cache, dismiss with the provider id; failure → inline error text, nothing saved, form stays open.
 - Custom form additionally asks `Name` first (list screen → “+ Custom provider…” row).
 
-Caller (`console/app.py` + `widgets/home.py`, mirroring the existing `/model` interception): after a successful connect, `_refresh_models()` re-runs `discover()` with stored connections/cache, notifies `Connected <name> — N models available`, and — when launched via picker `ctrl+a` — reopens the model picker with refreshed specs.
+Caller (`console/app.py` + `widgets/home.py`, mirroring the existing `/model` interception): after a successful connect, `_refresh_models()` re-runs `discover()` with stored connections/cache, notifies `Connected <name> — N models available`, and opens the model picker with refreshed specs (from either entry point — direct `/provider` or picker `ctrl+a`).
 
 ### 3.5 Picker upgrades (`console/widgets/model_select.py`)
 
@@ -126,7 +129,7 @@ OAuth/device-code and auth-command methods; native Anthropic/Google/Bedrock pack
 
 - `discover()` merge: env-only (existing tests unchanged), saved-connection precedence over env, custom providers, discovered-model refs, curated-wins dedup, legacy bare-alias resolution.
 - Store CRUD: connection save/replace/delete, discovered replace-per-provider, favorite toggle, recent MRU prune; `0600` file mode.
-- `fetch_models` parser against a fake transport (success shape, HTTP error, malformed JSON, key never in error text).
+- `fetch_models` parser against a fake transport (success shape, HTTP error, malformed JSON, key never in error text); `fetch_models_multi` union across endpoints, per-endpoint failure tolerated, all-fail raises.
 - Pilot flows: `/provider` connect-form success/failure path (fake fetcher injected), `ctrl+f` favorite persists and regroups, `ctrl+a` round-trip picker→provider→picker, `/model <provider/ref>` completion.
 - Full suite green; live smoke: connect Nebius in-TUI with the env unset → models appear → run completes; `.env`-only Nebius still works untouched.
 
