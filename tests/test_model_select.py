@@ -12,9 +12,19 @@ ENV = {
 }
 
 
+def _specs():
+    """Catalog as live discovery would produce it (saved connection + cache)."""
+    from console.models import ConnectionRecord
+    conn = ConnectionRecord("nebius", "Nebius Token Factory", "builtin",
+                            "https://api.tokenfactory.uk-south1.nebius.com/v1", "k")
+    return discover({}, connections=[conn], discovered={"nebius": {
+        "deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+        "deepseek-flash": "https://api.tokenfactory.us-north1.nebius.com/v1"}})
+
+
 @pytest.mark.asyncio
 async def test_picker_dismisses_with_highlighted_alias():
-    specs = discover(ENV)
+    specs = _specs()
 
     class A(App):
         def on_mount(self):
@@ -32,7 +42,7 @@ async def test_picker_dismisses_with_highlighted_alias():
 
 @pytest.mark.asyncio
 async def test_picker_highlights_current_alias():
-    specs = discover(ENV)
+    specs = _specs()
 
     class A(App):
         def on_mount(self):
@@ -48,7 +58,9 @@ async def test_picker_highlights_current_alias():
         assert app.picked == "nebius/deepseek-pro"
 
 
-def test_main_loads_dotenv_before_discovering_models(tmp_path, monkeypatch):
+def test_main_demo_selection_without_store_is_default_only(tmp_path, monkeypatch):
+    # Demo mode has no session store, and .env pairs alone list nothing
+    # (live-only catalog): selection falls back to the default ref.
     import os
     import sys
     import console.__main__ as entry
@@ -76,7 +88,7 @@ def test_main_loads_dotenv_before_discovering_models(tmp_path, monkeypatch):
 
     entry.main()
 
-    assert captured["model_selection"].alias == "nebius/deepseek-flash"
+    assert captured["model_selection"].alias == "nebius/deepseek-pro"
     assert captured["first_run"] is False
     assert captured["demo"] is True
 
@@ -85,7 +97,7 @@ def test_main_loads_dotenv_before_discovering_models(tmp_path, monkeypatch):
 async def test_picker_is_palette_anchored_and_shrinks_on_narrow_terminals():
     from pathlib import Path
 
-    specs = discover(ENV)
+    specs = _specs()
     css = Path("console/console.tcss").read_text()
 
     class A(App):
@@ -122,8 +134,12 @@ def test_picker_rows_show_display_name_only():
     from console.models import ConnectionRecord
     conn = ConnectionRecord("openrouter", "OpenRouter", "builtin",
                             "https://openrouter.ai/api/v1", "k")
-    specs = discover(ENV, connections=[conn], discovered={"openrouter": {
-        "aion-labs/aion-rp-llama-3.1-8b": "https://openrouter.ai/api/v1"}})
+    nebius = ConnectionRecord("nebius", "Nebius Token Factory", "builtin",
+                              "https://api.tokenfactory.uk-south1.nebius.com/v1", "k")
+    specs = discover({}, connections=[nebius, conn], discovered={
+        "nebius": {"deepseek-ai/DeepSeek-V4.1-Flash-1017": "https://api.tokenfactory.us-north1.nebius.com/v1",
+                   "deepseek-ai/DeepSeek-V4-Pro-0813": "https://api.tokenfactory.uk-south1.nebius.com/v1"},
+        "openrouter": {"aion-labs/aion-rp-llama-3.1-8b": "https://openrouter.ai/api/v1"}})
     screen = ModelSelectScreen(specs, "nebius/deepseek-pro")
     screen._build_options()
     labels = _enabled_labels(screen)
@@ -136,15 +152,18 @@ def test_picker_rows_show_display_name_only():
 
 def test_picker_duplicate_display_names_fall_back_to_ref():
     from console.models import ConnectionRecord
-    conn = ConnectionRecord("nebius", "Nebius Token Factory", "builtin",
-                            "https://api.tokenfactory.uk-south1.nebius.com/v1", "k")
-    specs = discover(ENV, connections=[conn], discovered={"nebius": {
-        "deepseek-ai/DeepSeek-V4.1-Flash-1017": "https://api.tokenfactory.us-north1.nebius.com/v1"}})
-    screen = ModelSelectScreen(specs, "nebius/deepseek-pro")
+    nebius = ConnectionRecord("nebius", "Nebius Token Factory", "builtin",
+                              "https://api.tokenfactory.uk-south1.nebius.com/v1", "k")
+    orouter = ConnectionRecord("openrouter", "OpenRouter", "builtin",
+                               "https://openrouter.ai/api/v1", "k")
+    specs = discover({}, connections=[nebius, orouter], discovered={
+        "nebius": {"deepseek-ai/DeepSeek-V4.1-Flash-1017": "https://api.tokenfactory.us-north1.nebius.com/v1"},
+        "openrouter": {"x/DeepSeek-V4.1-Flash-1017": "https://openrouter.ai/api/v1"}})
+    screen = ModelSelectScreen(specs, "nebius/deepseek-ai/DeepSeek-V4.1-Flash-1017")
     screen._build_options()
     labels = _enabled_labels(screen)
-    assert "nebius/deepseek-flash" in labels
     assert "nebius/deepseek-ai/DeepSeek-V4.1-Flash-1017" in labels
+    assert "openrouter/x/DeepSeek-V4.1-Flash-1017" in labels
     assert "DeepSeek V4.1 Flash 1017" not in labels
 
 
@@ -166,8 +185,9 @@ async def test_picker_recent_first_and_ctrl_f_toggles_highlighted():
     from console.models import ConnectionRecord
     conn = ConnectionRecord("openrouter", "OpenRouter", "builtin",
                             "https://openrouter.ai/api/v1", "k")
-    specs = discover(ENV, connections=[conn],
-                     discovered={"openrouter": {"x": "https://openrouter.ai/api/v1"}})
+    specs = _specs()
+    specs.update(discover({}, connections=[conn],
+                          discovered={"openrouter": {"x": "https://openrouter.ai/api/v1"}}))
     toggled = []
 
     class A(App):
@@ -188,7 +208,7 @@ async def test_picker_recent_first_and_ctrl_f_toggles_highlighted():
 
 @pytest.mark.asyncio
 async def test_picker_ctrl_a_from_search_focus_dismisses_connect():
-    specs = discover(ENV)
+    specs = _specs()
 
     class A(App):
         def on_mount(self):

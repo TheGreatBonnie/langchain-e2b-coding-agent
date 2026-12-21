@@ -48,6 +48,25 @@ def _fakes(files, errors=()):
     return FakeSandbox(files), FakeBackend(files, errors)
 
 
+def _live_nebius_store():
+    import tempfile
+    from pathlib import Path
+    from console.models import ConnectionRecord
+    from console.session_store import SessionStore
+    store = SessionStore(Path(tempfile.mkdtemp()) / "sessions.db")
+    store.save_connection(ConnectionRecord(
+        "nebius", "Nebius Token Factory", "builtin",
+        "https://api.tokenfactory.uk-south1.nebius.com/v1", "k"))
+    store.replace_discovered("nebius", {
+        "deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+        "deepseek-flash": "https://api.tokenfactory.us-north1.nebius.com/v1",
+    })
+    return store
+
+
+SEEDED_STORE = _live_nebius_store()
+
+
 def test_sync_back_new_project_written_to_host(tmp_path):
     files = {
         "/home/user/projects/wordfreq/wordfreq.py": b"code",
@@ -136,7 +155,7 @@ async def test_app_syncs_back_after_finish_with_progress():
         return ["wordfreq/wordfreq.py", "wordfreq/sample.txt"]
 
     app = OperatorConsole(
-        _scripted_factory([AgentFinished("done")]), env=ENV, sync_back=sync_back)
+        _scripted_factory([AgentFinished("done")]), env=ENV, session_store=SEEDED_STORE, sync_back=sync_back)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "build wordfreq"
         await pilot.press("enter")
@@ -155,7 +174,7 @@ async def test_app_sync_failure_surfaces_but_run_still_finished():
         raise RuntimeError("sandbox gone")
 
     app = OperatorConsole(
-        _scripted_factory([AgentFinished("done")]), env=ENV, sync_back=sync_back)
+        _scripted_factory([AgentFinished("done")]), env=ENV, session_store=SEEDED_STORE, sync_back=sync_back)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "build wordfreq"
         await pilot.press("enter")
@@ -179,7 +198,7 @@ async def test_app_syncs_back_after_agent_error():
         return []
 
     app = OperatorConsole(
-        _scripted_factory([AgentError(message="boom")]), env=ENV, sync_back=sync_back)
+        _scripted_factory([AgentError(message="boom")]), env=ENV, session_store=SEEDED_STORE, sync_back=sync_back)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "build wordfreq"
         await pilot.press("enter")

@@ -14,6 +14,25 @@ from test_chat_streaming import ENV, history_text
 
 # --- runner normalization ---------------------------------------------------
 
+def _live_nebius_store():
+    import tempfile
+    from pathlib import Path
+    from console.models import ConnectionRecord
+    from console.session_store import SessionStore
+    store = SessionStore(Path(tempfile.mkdtemp()) / "sessions.db")
+    store.save_connection(ConnectionRecord(
+        "nebius", "Nebius Token Factory", "builtin",
+        "https://api.tokenfactory.uk-south1.nebius.com/v1", "k"))
+    store.replace_discovered("nebius", {
+        "deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+        "deepseek-flash": "https://api.tokenfactory.us-north1.nebius.com/v1",
+    })
+    return store
+
+
+SEEDED_STORE = _live_nebius_store()
+
+
 def test_execute_failure_exit_code_parsed_from_content():
     """Middleware execute results are status=success with the exit code only
     in the content text; normalization must still mark ok=False."""
@@ -174,7 +193,7 @@ async def test_failed_tool_results_render_red_never_false_success():
         Message("assistant", "I hit problems but recovered."),
         AgentFinished("done"),
     ])
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "try things"
         await pilot.press("enter")
@@ -204,7 +223,7 @@ async def test_finished_summary_reports_tool_errors():
                        name="write_file", error="disk full"),
         AgentFinished(""),
     ])
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "write it"
         await pilot.press("enter")
@@ -224,7 +243,7 @@ async def test_setup_failure_is_stage_tagged_and_sets_error_status():
     def factory(task):
         raise SandboxSetupError("upload_project", "tar exited 2: corrupt archive")
 
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "build it"
         await pilot.press("enter")
@@ -389,7 +408,7 @@ async def test_finished_summary_shows_reason_when_plan_incomplete():
                        name="write_file", error="disk full"),
         AgentFinished("", reason="stopped_no_message"),
     ])
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(130, 40)) as pilot:
         app.query_one("#input").value = "write it"
         await pilot.press("enter")
@@ -487,7 +506,7 @@ async def test_followup_submit_continues_same_runner_in_ui():
         builds.append(task)
         return runner
 
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(130, 40)) as pilot:
         app.query_one("#input").value = "hello agent"
         await pilot.press("enter")

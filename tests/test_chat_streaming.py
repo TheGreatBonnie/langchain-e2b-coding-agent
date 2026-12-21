@@ -22,6 +22,25 @@ def history_text(app) -> str:
     return "\n".join(getattr(line, "text", "") or "" for line in log.lines)
 
 
+def _live_nebius_store():
+    import tempfile
+    from pathlib import Path
+    from console.models import ConnectionRecord
+    from console.session_store import SessionStore
+    store = SessionStore(Path(tempfile.mkdtemp()) / "sessions.db")
+    store.save_connection(ConnectionRecord(
+        "nebius", "Nebius Token Factory", "builtin",
+        "https://api.tokenfactory.uk-south1.nebius.com/v1", "k"))
+    store.replace_discovered("nebius", {
+        "deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+        "deepseek-flash": "https://api.tokenfactory.us-north1.nebius.com/v1",
+    })
+    return store
+
+
+SEEDED_STORE = _live_nebius_store()
+
+
 @pytest.mark.asyncio
 async def test_welcome_cleared_when_run_starts():
     def factory(req):
@@ -32,7 +51,7 @@ async def test_welcome_cleared_when_run_starts():
             AgentFinished("done"),
         ])
 
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         assert "Welcome" in history_text(app)
@@ -102,7 +121,7 @@ async def test_streamed_message_finalizes_once_in_history():
         async def cancel(self):
             pass
 
-    app = OperatorConsole(lambda req: StreamRunner(), env=ENV)
+    app = OperatorConsole(lambda req: StreamRunner(), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "hello"
         await pilot.press("enter")
@@ -132,7 +151,7 @@ async def test_tool_result_output_appears_in_chat():
             AgentFinished("done"),
         ])
 
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "list files"
         await pilot.press("enter")
@@ -161,7 +180,7 @@ async def test_tool_results_render_structured_by_name():
             AgentFinished("done"),
         ])
 
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "do things"
         await pilot.press("enter")
@@ -199,7 +218,7 @@ async def test_stream_strip_shows_tail_window_then_finalizes_full():
         async def cancel(self):
             pass
 
-    app = OperatorConsole(lambda req: GateRunner(), env=ENV)
+    app = OperatorConsole(lambda req: GateRunner(), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "long answer"
         await pilot.press("enter")
@@ -227,7 +246,7 @@ async def test_user_query_shown_in_chat_before_response():
             AgentFinished("done"),
         ])
 
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "list files please"
         await pilot.press("enter")
@@ -244,7 +263,7 @@ async def test_right_panes_are_sidebar_width():
     """Right column is a slim sidebar (~28%), chat takes the rest."""
     from console.widgets.chat_pane import ChatPane
 
-    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         right = app.query_one("#right")
@@ -260,7 +279,7 @@ async def test_sidebar_tabs_fill_full_height_no_tool_log():
 
     from console.widgets.plan import PlanPane
 
-    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         right = app.query_one("#right")
@@ -291,7 +310,7 @@ async def test_thinking_indicator_shows_until_first_message():
         async def cancel(self):
             pass
 
-    app = OperatorConsole(lambda req: GateRunner(), env=ENV)
+    app = OperatorConsole(lambda req: GateRunner(), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "hello"
         await pilot.press("enter")
@@ -310,7 +329,7 @@ async def test_thinking_indicator_shows_until_first_message():
 @pytest.mark.asyncio
 async def test_chat_log_has_left_padding():
     """Transcript is inset from the pane edge (like the prompt box)."""
-    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         log = app.query_one("#chat-log")
@@ -342,7 +361,7 @@ async def test_activity_spinner_animates_between_events():
         async def cancel(self):
             pass
 
-    app = OperatorConsole(lambda req: GateRunner(), env=ENV)
+    app = OperatorConsole(lambda req: GateRunner(), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "hello"
         await pilot.press("enter")
@@ -368,7 +387,7 @@ async def test_input_box_within_chat_column():
     """Input spans only the chat column width, not the full terminal."""
     from console.widgets.chat_pane import ChatPane
 
-    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         inp = app.query_one("#input")
@@ -386,7 +405,7 @@ async def test_input_in_prompt_box_no_focus_border_with_bottom_margin():
     border, model line inside the box, margin below the box."""
     from textual.widgets import Footer, Static
 
-    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         inp = app.query_one("#input")
@@ -405,7 +424,7 @@ async def test_input_in_prompt_box_no_focus_border_with_bottom_margin():
 @pytest.mark.asyncio
 async def test_prompt_box_hugs_content_not_half_the_column():
     """#prompt-box height:auto — box must not stretch with terminal height."""
-    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 80)) as pilot:
         await pilot.pause()
         box = app.query_one("#prompt-box")
@@ -439,7 +458,7 @@ async def test_stream_strip_flows_after_history_not_pinned_bottom():
         async def cancel(self):
             pass
 
-    app = OperatorConsole(lambda req: FlowRunner(), env=ENV)
+    app = OperatorConsole(lambda req: FlowRunner(), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "hello"
         await pilot.press("enter")
@@ -472,7 +491,7 @@ async def test_turn_spacing_visible_blank_rows_between_turns():
             AgentFinished("done"),
         ])
 
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "my question"
         await pilot.press("enter")
@@ -496,7 +515,7 @@ async def test_panes_have_no_border():
     from console.widgets.chat_pane import ChatPane
     from console.widgets.plan import PlanPane
 
-    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         for widget in (app.query_one(ChatPane), app.query_one(PlanPane)):
@@ -515,7 +534,7 @@ async def test_chat_log_wraps_instead_of_horizontal_overflow():
             AgentFinished("done"),
         ])
 
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(100, 30)) as pilot:
         app.query_one("#input").value = "my question"
         await pilot.press("enter")
@@ -546,7 +565,7 @@ async def test_tool_call_line_in_chat_and_read_results_silent():
             AgentFinished("done"),
         ])
 
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "look at files"
         await pilot.press("enter")
@@ -571,7 +590,7 @@ async def test_finished_summary_and_error_line_persist_in_chat():
             AgentFinished(""),
         ])
 
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "do the thing"
         await pilot.press("enter")
@@ -585,7 +604,7 @@ async def test_finished_summary_and_error_line_persist_in_chat():
         t = req.task if hasattr(req, "task") else req
         return ScriptedRunner([AgentStarted("s", t, "m"), AgentError(message="boom happened")])
 
-    app2 = OperatorConsole(err_factory, env=ENV)
+    app2 = OperatorConsole(err_factory, env=ENV, session_store=SEEDED_STORE)
     async with app2.run_test(size=(120, 40)) as pilot:
         app2.query_one("#input").value = "boom please"
         await pilot.press("enter")
@@ -617,7 +636,7 @@ async def test_status_bar_shows_running_duration():
         async def cancel(self):
             pass
 
-    app = OperatorConsole(lambda req: GateRunner(), env=ENV)
+    app = OperatorConsole(lambda req: GateRunner(), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "hello"
         await pilot.press("enter")
@@ -641,7 +660,7 @@ async def test_long_user_prompt_wraps_instead_of_truncating():
         ])
 
     long_prompt = " ".join(f"w{i}" for i in range(60))
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(100, 30)) as pilot:
         app.query_one("#input").value = long_prompt
         await pilot.press("enter")
@@ -656,7 +675,7 @@ async def test_long_user_prompt_wraps_instead_of_truncating():
 async def test_plan_pane_colored_leaves_with_status_words():
     from console.widgets.plan import PlanPane
 
-    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         pane = app.query_one(PlanPane)
@@ -703,7 +722,7 @@ async def test_chat_plan_block_once_and_planning_activity():
         async def cancel(self):
             pass
 
-    app = OperatorConsole(lambda req: PlanRunner(), env=ENV)
+    app = OperatorConsole(lambda req: PlanRunner(), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "build it"
         await pilot.press("enter")

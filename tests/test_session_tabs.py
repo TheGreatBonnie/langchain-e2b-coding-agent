@@ -33,6 +33,12 @@ def _two_session_app(tmp_path):
     store = SessionStore(tmp_path / "s.db")
     store.create_or_update("thread-a", title="alpha task", sandbox_id="sb-a")
     store.create_or_update("thread-b", title="beta task", sandbox_id="sb-b")
+    from console.models import ConnectionRecord
+    store.save_connection(ConnectionRecord(
+        "nebius", "Nebius Token Factory", "builtin",
+        "https://api.tokenfactory.uk-south1.nebius.com/v1", "k"))
+    store.replace_discovered("nebius", {
+        "deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1"})
     holder = {"thread_id": "thread-a", "sandbox_id": "sb-a"}
     app = OperatorConsole(_factory, env=ENV, session_store=store, session_holder=holder)
     app._open_threads = ["thread-a", "thread-b"]
@@ -45,6 +51,25 @@ def _tab_texts(app):
         val = getattr(w, "content", None)
         out.append(str(val) if val is not None else "")
     return out
+
+
+def _live_nebius_store():
+    import tempfile
+    from pathlib import Path
+    from console.models import ConnectionRecord
+    from console.session_store import SessionStore
+    store = SessionStore(Path(tempfile.mkdtemp()) / "sessions.db")
+    store.save_connection(ConnectionRecord(
+        "nebius", "Nebius Token Factory", "builtin",
+        "https://api.tokenfactory.uk-south1.nebius.com/v1", "k"))
+    store.replace_discovered("nebius", {
+        "deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+        "deepseek-flash": "https://api.tokenfactory.us-north1.nebius.com/v1",
+    })
+    return store
+
+
+SEEDED_STORE = _live_nebius_store()
 
 
 @pytest.mark.asyncio
@@ -180,6 +205,12 @@ async def test_plus_from_main_after_home_start_returns_home(tmp_path):
     from test_chat_streaming import ENV
 
     store = SessionStore(tmp_path / "s.db")
+    from console.models import ConnectionRecord
+    store.save_connection(ConnectionRecord(
+        "nebius", "Nebius Token Factory", "builtin",
+        "https://api.tokenfactory.uk-south1.nebius.com/v1", "k"))
+    store.replace_discovered("nebius", {
+        "deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1"})
     holder = {"thread_id": "thread-a", "sandbox_id": None}
     app = OperatorConsole(_factory, env=ENV, start_home=True,
                           session_store=store, session_holder=holder)
@@ -206,6 +237,12 @@ async def test_after_plus_landing_home_is_typed_and_submittable(tmp_path):
     from test_chat_streaming import ENV
 
     store = SessionStore(tmp_path / "s.db")
+    from console.models import ConnectionRecord
+    store.save_connection(ConnectionRecord(
+        "nebius", "Nebius Token Factory", "builtin",
+        "https://api.tokenfactory.uk-south1.nebius.com/v1", "k"))
+    store.replace_discovered("nebius", {
+        "deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1"})
     holder = {"thread_id": "thread-a", "sandbox_id": None}
     app = OperatorConsole(_factory, env=ENV, start_home=True,
                           session_store=store, session_holder=holder)
@@ -243,6 +280,12 @@ async def test_typed_new_from_main_lands_home_and_types(tmp_path):
     from test_chat_streaming import ENV
 
     store = SessionStore(tmp_path / "s.db")
+    from console.models import ConnectionRecord
+    store.save_connection(ConnectionRecord(
+        "nebius", "Nebius Token Factory", "builtin",
+        "https://api.tokenfactory.uk-south1.nebius.com/v1", "k"))
+    store.replace_discovered("nebius", {
+        "deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1"})
     holder = {"thread_id": "thread-a", "sandbox_id": None}
     app = OperatorConsole(_factory, env=ENV, start_home=True,
                           session_store=store, session_holder=holder)
@@ -276,6 +319,12 @@ async def test_second_cycle_home_submit_returns_to_main(tmp_path):
     from test_chat_streaming import ENV
 
     store = SessionStore(tmp_path / "s.db")
+    from console.models import ConnectionRecord
+    store.save_connection(ConnectionRecord(
+        "nebius", "Nebius Token Factory", "builtin",
+        "https://api.tokenfactory.uk-south1.nebius.com/v1", "k"))
+    store.replace_discovered("nebius", {
+        "deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1"})
     holder = {"thread_id": "thread-a", "sandbox_id": None}
     app = OperatorConsole(_factory, env=ENV, start_home=True,
                           session_store=store, session_holder=holder)
@@ -310,7 +359,7 @@ async def test_status_bar_sits_in_footer_position():
 
     from console.widgets.status_bar import StatusBar
 
-    app = OperatorConsole(_factory, env=ENV)
+    app = OperatorConsole(_factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(110, 35)) as pilot:
         await pilot.pause()
         bar = app.query_one(StatusBar)

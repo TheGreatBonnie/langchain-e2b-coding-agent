@@ -162,6 +162,12 @@ async def test_new_resets_thread_and_finish_writes_tokens(tmp_path):
     from test_chat_streaming import ENV
 
     store = SessionStore(tmp_path / "s.db")
+    from console.models import ConnectionRecord
+    store.save_connection(ConnectionRecord(
+        "nebius", "Nebius Token Factory", "builtin",
+        "https://api.tokenfactory.uk-south1.nebius.com/v1", "k"))
+    store.replace_discovered("nebius", {
+        "deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1"})
     holder = {"thread_id": "thread-a", "sandbox_id": None}
     def factory(task):
         return ScriptedRunner([AgentStarted("s", task, "m", sandbox_id="sb-9"),
@@ -187,8 +193,10 @@ def test_fmt_tokens_compact():
     assert fmt_tokens(1_200_000) == "1.2M"
 
 
-def test_real_runner_uses_holder_thread_and_saver(monkeypatch):
+def test_real_runner_uses_holder_thread_and_saver(monkeypatch, tmp_path):
     from console.__main__ import _real_runner
+    from console.models import ConnectionRecord
+    from console.session_store import SessionStore
     captured = {}
     import console.runner as runner_mod
     class FakeRunner:
@@ -205,9 +213,12 @@ def test_real_runner_uses_holder_thread_and_saver(monkeypatch):
         last_resume_warning = None
         def get_or_create(self, *a, **k): return object(), object()
     monkeypatch.setenv("NEBIUS_API_KEY", "k")
-    monkeypatch.setenv("NEBIUS_MODEL", "m")
-    monkeypatch.setenv("NEBIUS_BASE_URL", "https://x/v1")
-    _real_runner("t", "deepseek-pro", lease=FakeLease(), holder=holder, saver="SAVER")
+    store = SessionStore(tmp_path / "s.db")
+    store.save_connection(ConnectionRecord(
+        "nebius", "Nebius Token Factory", "builtin", "https://x/v1", "k"))
+    store.replace_discovered("nebius", {"deepseek-pro": "https://x/v1"})
+    _real_runner("t", "nebius/deepseek-pro", lease=FakeLease(), holder=holder,
+                 saver="SAVER", store=store)
     assert captured["session_id"] == "thread-xyz"
     assert captured["checkpointer"] == "SAVER"
 

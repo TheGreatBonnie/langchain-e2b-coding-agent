@@ -29,6 +29,9 @@ async def test_provider_command_opens_screen_and_ref_model_switches(tmp_path):
     store.save_connection(ConnectionRecord("openrouter", "OpenRouter", "builtin",
                                            "https://openrouter.ai/api/v1", "k"))
     store.replace_discovered("openrouter", {"x/y": "https://openrouter.ai/api/v1"})
+    store.save_connection(ConnectionRecord("nebius", "Nebius Token Factory", "builtin",
+                                           "https://api.tokenfactory.uk-south1.nebius.com/v1", "k"))
+    store.replace_discovered("nebius", {"deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1"})
     sel = ModelSelection("nebius/deepseek-pro")
     app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS,
                           model_selection=sel, session_store=store)
@@ -48,4 +51,24 @@ async def test_provider_command_opens_screen_and_ref_model_switches(tmp_path):
         await pilot.press("ctrl+enter")
         await pilot.pause()
         assert sel.alias == "nebius/deepseek-pro"
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_connect_refreshes_preflight_so_submit_is_not_blocked(tmp_path):
+    store = SessionStore(tmp_path / "s.db")
+    sel = ModelSelection("nebius/deepseek-pro")
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env={"E2B_API_KEY": "e"},
+                          model_selection=sel, session_store=store)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        # no key, no models: preflight blocks
+        assert app.missing_checks
+        store.save_connection(ConnectionRecord("nebius", "Nebius Token Factory",
+                                               "builtin", "https://x/v1", "k"))
+        store.replace_discovered("nebius", {"deepseek-pro": "https://x/v1"})
+        app._refresh_models()   # same path the /provider dismissal takes
+        await pilot.pause()
+        assert app.missing_checks == []
+        assert app.models
     store.close()

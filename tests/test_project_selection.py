@@ -20,10 +20,29 @@ def _factory(task):
     return ScriptedRunner([AgentStarted("s", task, "m"), AgentFinished("done")])
 
 
+def _live_nebius_store():
+    import tempfile
+    from pathlib import Path
+    from console.models import ConnectionRecord
+    from console.session_store import SessionStore
+    store = SessionStore(Path(tempfile.mkdtemp()) / "sessions.db")
+    store.save_connection(ConnectionRecord(
+        "nebius", "Nebius Token Factory", "builtin",
+        "https://api.tokenfactory.uk-south1.nebius.com/v1", "k"))
+    store.replace_discovered("nebius", {
+        "deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+        "deepseek-flash": "https://api.tokenfactory.us-north1.nebius.com/v1",
+    })
+    return store
+
+
+SEEDED_STORE = _live_nebius_store()
+
+
 @pytest.mark.asyncio
 async def test_home_project_picker_stays_on_home():
     holder = ProjectSelection()
-    app = OperatorConsole(_factory, env=ENV, start_home=True,
+    app = OperatorConsole(_factory, env=ENV, session_store=SEEDED_STORE, start_home=True,
                           project_selection=holder, project_names=NAMES)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
@@ -43,7 +62,7 @@ async def test_home_project_picker_stays_on_home():
 async def test_task_on_home_without_project_runs_against_empty_sandbox():
     """No /project selection: task runs anyway (empty projects/ in sandbox)."""
     holder = ProjectSelection()
-    app = OperatorConsole(_factory, env=ENV, start_home=True,
+    app = OperatorConsole(_factory, env=ENV, session_store=SEEDED_STORE, start_home=True,
                           project_selection=holder, project_names=NAMES)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
@@ -59,7 +78,7 @@ async def test_task_on_home_without_project_runs_against_empty_sandbox():
 @pytest.mark.asyncio
 async def test_project_locked_after_sandbox_created():
     holder = ProjectSelection(name="calc", locked=True)
-    app = OperatorConsole(_factory, env=ENV, start_home=True,
+    app = OperatorConsole(_factory, env=ENV, session_store=SEEDED_STORE, start_home=True,
                           project_selection=holder, project_names=NAMES)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()

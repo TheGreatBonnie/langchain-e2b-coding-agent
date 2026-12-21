@@ -10,6 +10,25 @@ class Harness(App):
         yield PlanPane()
 
 
+def _live_nebius_store():
+    import tempfile
+    from pathlib import Path
+    from console.models import ConnectionRecord
+    from console.session_store import SessionStore
+    store = SessionStore(Path(tempfile.mkdtemp()) / "sessions.db")
+    store.save_connection(ConnectionRecord(
+        "nebius", "Nebius Token Factory", "builtin",
+        "https://api.tokenfactory.uk-south1.nebius.com/v1", "k"))
+    store.replace_discovered("nebius", {
+        "deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+        "deepseek-flash": "https://api.tokenfactory.us-north1.nebius.com/v1",
+    })
+    return store
+
+
+SEEDED_STORE = _live_nebius_store()
+
+
 @pytest.mark.asyncio
 async def test_plan_pane_renders():
     app = Harness()
@@ -56,7 +75,7 @@ async def test_console_runs_a_scripted_task_and_updates_panes():
     app = OperatorConsole(_factory, env={
         "E2B_API_KEY": "e", "NEBIUS_API_KEY": "k",
         "NEBIUS_MODEL": "m", "NEBIUS_BASE_URL": "https://x/v1",
-    })
+    }, session_store=SEEDED_STORE)
     async with app.run_test() as pilot:
         app.query_one("#input").value = "run ls"
         await pilot.press("ctrl+enter")
@@ -79,7 +98,7 @@ ENV_NEBIUS = {
 async def test_model_command_switches_alias():
     from console.runner import ScriptedRunner
     sel = ModelSelection("nebius/deepseek-pro")
-    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS, model_selection=sel)
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS, session_store=SEEDED_STORE, model_selection=sel)
     async with app.run_test() as pilot:
         app.query_one("#input").value = "/models deepseek-flash"
         await pilot.press("ctrl+enter")
@@ -92,7 +111,7 @@ async def test_model_command_switches_alias():
 async def test_unknown_model_is_rejected():
     from console.runner import ScriptedRunner
     sel = ModelSelection("nebius/deepseek-pro")
-    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS, model_selection=sel)
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS, session_store=SEEDED_STORE, model_selection=sel)
     async with app.run_test() as pilot:
         app.query_one("#input").value = "/models nope"
         await pilot.press("ctrl+enter")
@@ -104,7 +123,7 @@ async def test_unknown_model_is_rejected():
 async def test_models_command_opens_picker():
     from console.runner import ScriptedRunner
     from console.widgets.model_select import ModelSelectScreen
-    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS)
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS, session_store=SEEDED_STORE)
     async with app.run_test() as pilot:
         app.query_one("#input").value = "/models"
         await pilot.press("ctrl+enter")
@@ -183,7 +202,7 @@ class _NestedApprovalRunner:
 @pytest.mark.asyncio
 async def test_nested_approvals_are_pumped_recursively():
     runner = _NestedApprovalRunner()
-    app = OperatorConsole(lambda t: runner, env=ENV_FULL)
+    app = OperatorConsole(lambda t: runner, env=ENV_FULL, session_store=SEEDED_STORE)
     async with app.run_test() as pilot:
         app.query_one("#input").value = "do nested thing"
         await pilot.press("ctrl+enter")
@@ -224,7 +243,7 @@ async def test_busy_agent_error_does_not_clobber_running():
     from console.app import AgentEventMessage
     from console.events import AgentError
     from console.runner import ScriptedRunner
-    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL)
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL, session_store=SEEDED_STORE)
     async with app.run_test() as pilot:
         app.controller.status = AgentStatus.RUNNING
         app._apply(AgentEventMessage(AgentError("busy")))
@@ -237,7 +256,7 @@ async def test_agent_error_applies_and_notifies():
     from console.app import AgentEventMessage
     from console.events import AgentError
     from console.runner import ScriptedRunner
-    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL)
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL, session_store=SEEDED_STORE)
     async with app.run_test() as pilot:
         app._apply(AgentEventMessage(AgentError("kaput")))
         await pilot.pause()
@@ -249,7 +268,7 @@ async def test_agent_error_applies_and_notifies():
 async def test_help_command_pushes_first_run_screen():
     from console.runner import ScriptedRunner
     from console.widgets.welcome import FirstRunScreen
-    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL)
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL, session_store=SEEDED_STORE)
     async with app.run_test() as pilot:
         app.query_one("#input").value = "/help"
         await pilot.press("ctrl+enter")
@@ -262,7 +281,7 @@ async def test_diff_command_points_at_inline_chat():
     from textual.widgets import TabbedContent
     from console.runner import ScriptedRunner
     from test_chat_streaming import history_text
-    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL)
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL, session_store=SEEDED_STORE)
     async with app.run_test() as pilot:
         app.query_one("#input").value = "/diff"
         await pilot.press("ctrl+enter")
@@ -274,7 +293,7 @@ async def test_diff_command_points_at_inline_chat():
 @pytest.mark.asyncio
 async def test_demo_command_notifies_without_crash():
     from console.runner import ScriptedRunner
-    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL)
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL, session_store=SEEDED_STORE)
     async with app.run_test() as pilot:
         before = app.controller.status
         app.query_one("#input").value = "/demo"
@@ -286,7 +305,7 @@ async def test_demo_command_notifies_without_crash():
 @pytest.mark.asyncio
 async def test_quit_command_exits_app():
     from console.runner import ScriptedRunner
-    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL)
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL, session_store=SEEDED_STORE)
     async with app.run_test() as pilot:
         app.query_one("#input").value = "/quit"
         await pilot.press("ctrl+enter")
@@ -309,7 +328,7 @@ async def test_initial_task_prefills_input():
 async def test_app_applies_agent_started_sandbox_id():
     from console.app import AgentEventMessage
     from console.runner import ScriptedRunner
-    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL)
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL, session_store=SEEDED_STORE)
     async with app.run_test() as pilot:
         app._apply(AgentEventMessage(AgentStarted("s", "t", "m", sandbox_id="sb-123")))
         await pilot.pause()
@@ -350,7 +369,7 @@ async def test_plain_enter_submits_task():
     app = OperatorConsole(_factory, env={
         "E2B_API_KEY": "e", "NEBIUS_API_KEY": "k",
         "NEBIUS_MODEL": "m", "NEBIUS_BASE_URL": "https://x/v1",
-    })
+    }, session_store=SEEDED_STORE)
     async with app.run_test() as pilot:
         app.query_one("#input").value = "run ls"
         await pilot.press("enter")

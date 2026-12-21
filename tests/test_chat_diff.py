@@ -25,6 +25,25 @@ ADD_DIFF = ("--- a\n+++ b\n@@ -0,0 +1,60 @@\n"
 EDIT_DIFF = ("--- a\n+++ b\n@@ -3,3 +3,3 @@\n ctx_one\n-old_line\n+new_line\n ctx_two\n")
 
 
+def _live_nebius_store():
+    import tempfile
+    from pathlib import Path
+    from console.models import ConnectionRecord
+    from console.session_store import SessionStore
+    store = SessionStore(Path(tempfile.mkdtemp()) / "sessions.db")
+    store.save_connection(ConnectionRecord(
+        "nebius", "Nebius Token Factory", "builtin",
+        "https://api.tokenfactory.uk-south1.nebius.com/v1", "k"))
+    store.replace_discovered("nebius", {
+        "deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+        "deepseek-flash": "https://api.tokenfactory.us-north1.nebius.com/v1",
+    })
+    return store
+
+
+SEEDED_STORE = _live_nebius_store()
+
+
 @pytest.mark.asyncio
 async def test_full_diff_inline_in_chat_no_tab_no_checkmark():
     factory = _factory_with([
@@ -34,7 +53,7 @@ async def test_full_diff_inline_in_chat_no_tab_no_checkmark():
                        name="write_file", path=PATH),
         AgentFinished("done"),
     ])
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 50)) as pilot:
         app.query_one("#input").value = "build it"
         await pilot.press("enter")
@@ -55,7 +74,7 @@ async def test_edit_diff_context_removed_added_inline():
         ToolCallResult("c1", True, output_tail="Edited", name="edit_file", path=PATH),
         AgentFinished("done"),
     ])
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "edit it"
         await pilot.press("enter")
@@ -73,7 +92,7 @@ async def test_result_without_diff_keeps_file_saved():
         ToolCallResult("c1", True, output_tail="Updated", name="write_file", path=PATH),
         AgentFinished("done"),
     ])
-    app = OperatorConsole(factory, env=ENV)
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "build it"
         await pilot.press("enter")
@@ -104,7 +123,7 @@ async def test_sidebar_is_plan_only_no_tabs():
 
     from console.widgets.plan import PlanPane
 
-    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         assert len(app.query(TabbedContent)) == 0
@@ -115,7 +134,7 @@ async def test_sidebar_is_plan_only_no_tabs():
 
 @pytest.mark.asyncio
 async def test_diff_command_points_at_inline_chat():
-    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV)
+    app = OperatorConsole(lambda req: ScriptedRunner([]), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
         app.query_one("#input").value = "/diff"
         await pilot.press("enter")

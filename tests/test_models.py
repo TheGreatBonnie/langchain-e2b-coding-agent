@@ -12,37 +12,34 @@ ENV = {
 }
 
 
-def test_discover_includes_default_and_aliases_and_strips_slash():
-    specs = discover(ENV)
-    assert set(specs) == {"nebius/deepseek-pro", "nebius/deepseek-flash"}
-    assert specs[DEFAULT_ALIAS].model == "deepseek-ai/DeepSeek-V4-Pro-0813"
-    assert specs["nebius/deepseek-flash"].base_url == "https://api.tokenfactory.us-north1.nebius.com/v1"
-    assert specs["nebius/deepseek-flash"].api_key_env == "NEBIUS_API_KEY"
+def test_discover_env_pairs_and_key_alone_list_nothing():
+    # Live-only listing: .env model/base pairs never produce rows by
+    # themselves — Nebius models appear only after a /provider connect
+    # populates the discovered cache.
+    assert discover(ENV) == {}
+    env_no_key = {k: v for k, v in ENV.items() if k != "NEBIUS_API_KEY"}
+    assert discover(env_no_key) == {}
 
 
 def test_discover_skips_incomplete_pairs():
     assert discover({"NEBIUS_MODEL": "m"}) == {}
 
 
-def test_discover_hides_curated_nebius_without_any_key():
-    env = {k: v for k, v in ENV.items() if k != "NEBIUS_API_KEY"}
-    assert discover(env) == {}
-
-
-def test_discover_shows_curated_nebius_with_saved_connection_key():
+def test_saved_connection_without_discovered_cache_lists_nothing():
     from console.models import ConnectionRecord
-    env = {k: v for k, v in ENV.items() if k != "NEBIUS_API_KEY"}
     conn = ConnectionRecord("nebius", "Nebius Token Factory", "builtin",
                             "https://api.tokenfactory.uk-south1.nebius.com/v1", "sk-saved")
-    specs = discover(env, connections=[conn])
-    assert set(specs) == {"nebius/deepseek-pro", "nebius/deepseek-flash"}
-    assert specs["nebius/deepseek-pro"].api_key == "sk-saved"
+    assert discover(ENV, connections=[conn]) == {}
 
 
 def test_resolve_unknown_lists_valid_aliases():
+    from console.models import ConnectionRecord
+    conn = ConnectionRecord("openrouter", "OpenRouter", "builtin",
+                            "https://openrouter.ai/api/v1", "k")
     with pytest.raises(UnknownModelError) as exc:
-        resolve("nope", ENV)
-    assert "deepseek-pro" in str(exc.value) and "deepseek-flash" in str(exc.value)
+        resolve("nope", {}, connections=[conn],
+                discovered={"openrouter": {"anthropic/claude-x": "https://openrouter.ai/api/v1"}})
+    assert "openrouter/anthropic/claude-x" in str(exc.value)
 
 
 def test_region_of_parses_tokenfactory_host():
@@ -71,9 +68,13 @@ def test_build_chat_model_rejects_missing_key():
 
 
 def test_discover_keys_are_refs():
-    specs = discover(ENV)
-    assert set(specs) == {"nebius/deepseek-pro", "nebius/deepseek-flash"}
-    assert specs["nebius/deepseek-flash"].provider_id == "nebius"
+    from console.models import ConnectionRecord
+    conn = ConnectionRecord("nebius", "Nebius Token Factory", "builtin",
+                            "https://api.tokenfactory.uk-south1.nebius.com/v1", "k")
+    specs = discover({}, connections=[conn], discovered={"nebius": {
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017": "https://api.tokenfactory.us-north1.nebius.com/v1"}})
+    assert set(specs) == {"nebius/deepseek-ai/DeepSeek-V4.1-Flash-1017"}
+    assert specs["nebius/deepseek-ai/DeepSeek-V4.1-Flash-1017"].provider_id == "nebius"
 
 
 def test_discover_merges_connections_and_discovered():
@@ -106,9 +107,17 @@ def test_provider_endpoints_put_env_override_first():
     assert eps[0] == "https://custom.example/v1" and len(eps) == 4
 
 
-def test_resolve_accepts_ref_and_bare_legacy_alias():
-    assert resolve("nebius/deepseek-pro", ENV).model == ENV["NEBIUS_MODEL"]
-    assert resolve("deepseek-pro", ENV).model == ENV["NEBIUS_MODEL"]
+def test_resolve_accepts_discovered_ref_only():
+    from console.models import ConnectionRecord
+    conn = ConnectionRecord("nebius", "Nebius Token Factory", "builtin",
+                            "https://api.tokenfactory.uk-south1.nebius.com/v1", "k")
+    discovered = {"nebius": {
+        "deepseek-ai/DeepSeek-V4-Pro-0813": "https://api.tokenfactory.uk-south1.nebius.com/v1"}}
+    ref = "nebius/deepseek-ai/DeepSeek-V4-Pro-0813"
+    assert resolve(ref, {}, connections=[conn], discovered=discovered).model \
+        == "deepseek-ai/DeepSeek-V4-Pro-0813"
+    with pytest.raises(UnknownModelError):
+        resolve("deepseek-pro", {}, connections=[conn], discovered=discovered)
 
 
 def test_build_chat_model_prefers_spec_key_over_env():

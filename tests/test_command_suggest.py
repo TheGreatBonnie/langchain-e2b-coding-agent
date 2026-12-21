@@ -17,6 +17,25 @@ def _factory_factory(builds):
     return factory
 
 
+def _live_nebius_store():
+    import tempfile
+    from pathlib import Path
+    from console.models import ConnectionRecord
+    from console.session_store import SessionStore
+    store = SessionStore(Path(tempfile.mkdtemp()) / "sessions.db")
+    store.save_connection(ConnectionRecord(
+        "nebius", "Nebius Token Factory", "builtin",
+        "https://api.tokenfactory.uk-south1.nebius.com/v1", "k"))
+    store.replace_discovered("nebius", {
+        "deepseek-pro": "https://api.tokenfactory.uk-south1.nebius.com/v1",
+        "deepseek-flash": "https://api.tokenfactory.us-north1.nebius.com/v1",
+    })
+    return store
+
+
+SEEDED_STORE = _live_nebius_store()
+
+
 def test_registry_covers_user_commands_with_descriptions():
     names = {c.name for c in COMMANDS}
     assert {"help", "models", "project", "sessions", "new",
@@ -45,7 +64,7 @@ def test_suggestions_model_and_project_args():
 @pytest.mark.asyncio
 async def test_main_prompt_suggestions_complete_without_submitting():
     builds = []
-    app = OperatorConsole(_factory_factory(builds), env=ENV)
+    app = OperatorConsole(_factory_factory(builds), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(110, 35)) as pilot:
         await pilot.pause()
         inp = app.query_one("#input")
@@ -68,7 +87,7 @@ async def test_main_prompt_arg_completion_for_model():
     env = {**ENV,
            "NEBIUS_DEEPSEEK_FLASH_MODEL": "deepseek-ai/DeepSeek-V4.1-Flash",
            "NEBIUS_DEEPSEEK_FLASH_BASE_URL": "https://api.tokenfactory.us-north1.nebius.com/v1"}
-    app = OperatorConsole(_factory_factory(builds), env=env)
+    app = OperatorConsole(_factory_factory(builds), env=env, session_store=SEEDED_STORE)
     async with app.run_test(size=(110, 35)) as pilot:
         await pilot.pause()
         inp = app.query_one("#input")
@@ -95,7 +114,7 @@ async def test_home_prompt_suggestions_complete():
     from textual.widgets import TextArea
 
     builds = []
-    app = OperatorConsole(_factory_factory(builds), env=ENV, start_home=True)
+    app = OperatorConsole(_factory_factory(builds), env=ENV, session_store=SEEDED_STORE, start_home=True)
     async with app.run_test(size=(110, 35)) as pilot:
         await pilot.pause()
         await pilot.press("/")
@@ -113,7 +132,7 @@ async def test_main_enter_on_command_opens_its_picker():
     from console.widgets.model_select import ModelSelectScreen
 
     builds = []
-    app = OperatorConsole(_factory_factory(builds), env=ENV)
+    app = OperatorConsole(_factory_factory(builds), env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(110, 35)) as pilot:
         await pilot.pause()
         inp = app.query_one("#input")
@@ -133,7 +152,7 @@ async def test_home_enter_on_command_opens_its_picker():
     from console.widgets.model_select import ModelSelectScreen
 
     builds = []
-    app = OperatorConsole(_factory_factory(builds), env=ENV, start_home=True)
+    app = OperatorConsole(_factory_factory(builds), env=ENV, session_store=SEEDED_STORE, start_home=True)
     async with app.run_test(size=(110, 35)) as pilot:
         await pilot.pause()
         for key in ("/", "m", "o"):
