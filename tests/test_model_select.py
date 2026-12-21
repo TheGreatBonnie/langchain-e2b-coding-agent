@@ -109,6 +109,58 @@ async def test_picker_is_palette_anchored_and_shrinks_on_narrow_terminals():
         assert r.x == (60 - r.width) // 2
 
 
+def _enabled_labels(screen):
+    labels = []
+    for o in screen._built:
+        if not o.disabled:
+            text = str(o.prompt)
+            labels.append(text[2:] if text[:2] in ("■ ", "  ") else text)
+    return labels
+
+
+def test_picker_rows_show_display_name_only():
+    from console.models import ConnectionRecord
+    conn = ConnectionRecord("openrouter", "OpenRouter", "builtin",
+                            "https://openrouter.ai/api/v1", "k")
+    specs = discover(ENV, connections=[conn], discovered={"openrouter": {
+        "aion-labs/aion-rp-llama-3.1-8b": "https://openrouter.ai/api/v1"}})
+    screen = ModelSelectScreen(specs, "nebius/deepseek-pro")
+    screen._build_options()
+    labels = _enabled_labels(screen)
+    # curated flash alias renders from its upstream model id, prettified
+    assert "DeepSeek V4.1 Flash 1017" in labels
+    assert "Aion rp llama 3.1 8b" in labels
+    # no ref/duplicate-id/region noise on any row
+    assert all("[" not in label and "/" not in label for label in labels)
+
+
+def test_picker_duplicate_display_names_fall_back_to_ref():
+    from console.models import ConnectionRecord
+    conn = ConnectionRecord("nebius", "Nebius Token Factory", "builtin",
+                            "https://api.tokenfactory.uk-south1.nebius.com/v1", "k")
+    specs = discover(ENV, connections=[conn], discovered={"nebius": {
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017": "https://api.tokenfactory.us-north1.nebius.com/v1"}})
+    screen = ModelSelectScreen(specs, "nebius/deepseek-pro")
+    screen._build_options()
+    labels = _enabled_labels(screen)
+    assert "nebius/deepseek-flash" in labels
+    assert "nebius/deepseek-ai/DeepSeek-V4.1-Flash-1017" in labels
+    assert "DeepSeek V4.1 Flash 1017" not in labels
+
+
+def test_picker_long_display_names_are_truncated():
+    from console.models import ConnectionRecord
+    long_id = "vendor/" + "verylongmodelname" * 5
+    conn = ConnectionRecord("openrouter", "OpenRouter", "builtin",
+                            "https://openrouter.ai/api/v1", "k")
+    specs = discover({}, connections=[conn],
+                     discovered={"openrouter": {long_id: "https://openrouter.ai/api/v1"}})
+    screen = ModelSelectScreen(specs, "openrouter/" + long_id)
+    screen._build_options()
+    labels = _enabled_labels(screen)
+    assert len(labels) == 1 and labels[0].endswith("…") and len(labels[0]) <= 56
+
+
 @pytest.mark.asyncio
 async def test_picker_recent_first_and_ctrl_f_toggles_highlighted():
     from console.models import ConnectionRecord

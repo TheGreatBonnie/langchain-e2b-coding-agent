@@ -14,18 +14,29 @@ from console.models import PROVIDERS, ModelSpec, region_of
 
 def _hints_text() -> Text:
     text = Text()
-    text.append("select", style="white")
-    text.append(" enter", style="dim")
+    text.append("enter", style="white")
+    text.append(" select", style="dim")
     text.append("   ·   ", style="dim")
-    text.append("favorite", style="white")
-    text.append(" ctrl+f", style="dim")
+    text.append("ctrl+f", style="white")
+    text.append(" favorite", style="dim")
     text.append("   ·   ", style="dim")
-    text.append("connect integration", style="white")
-    text.append(" ctrl+a", style="dim")
+    text.append("ctrl+a", style="white")
+    text.append(" connect", style="dim")
     text.append("   ·   ", style="dim")
-    text.append("close", style="white")
-    text.append(" esc", style="dim")
+    text.append("esc", style="white")
+    text.append(" close", style="dim")
     return text
+
+
+def _display_name(spec: ModelSpec) -> str:
+    """One clean label per row, OpenCode-style: last path segment of the
+    upstream model id with separators as spaces (no ref/id/region echoes)."""
+    segment = spec.model.rsplit("/", 1)[-1].replace("-", " ").replace("_", " ")
+    if segment:
+        segment = segment[:1].upper() + segment[1:]
+    if len(segment) > 56:
+        return segment[:55].rstrip() + "…"
+    return segment
 
 
 class ModelSelectScreen(ModalScreen[str]):
@@ -45,16 +56,23 @@ class ModelSelectScreen(ModalScreen[str]):
         self.on_toggle_favorite = on_toggle_favorite
         self._filter = ""
         self._built: list[Option] = []
+        names = {alias: _display_name(spec) for alias, spec in specs.items()}
+        counts: dict[str, int] = {}
+        for name in names.values():
+            counts[name] = counts.get(name, 0) + 1
+        # Colliding display names (curated alias + discovered same model)
+        # fall back to the full ref so rows stay distinguishable.
+        self._labels = {alias: (name if counts[name] == 1 else alias)
+                        for alias, name in names.items()}
 
     def _prompt(self, alias: str) -> Text:
-        spec = self.specs[alias]
         text = Text()
         if alias == self.current:
             text.append("■ ", style="#5b8def")
         else:
             text.append("  ")
-        text.append(alias, style="bold white" if alias == self.current else "white")
-        text.append(f"  {spec.model}  [{region_of(spec.base_url)}]", style="dim")
+        text.append(self._labels.get(alias, alias),
+                    style="bold white" if alias == self.current else "white")
         return text
 
     def _build_options(self, filter_text: str = "") -> list[Option]:
