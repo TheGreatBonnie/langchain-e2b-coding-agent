@@ -22,7 +22,8 @@ from console.events import (
     UserMessage, ProgressMessage,
 )
 from console.models import (
-    DEFAULT_ALIAS, ModelSelection, ProjectSelection, UnknownModelError, discover, region_of, resolve,
+    DEFAULT_ALIAS, PROVIDERS, ModelSelection, ProjectSelection, UnknownModelError, discover,
+    region_of, resolve,
 )
 from console.preflight import Check, check_env, check_models, missing
 from console.runner import SessionRunner
@@ -32,6 +33,7 @@ from console.widgets.chat_pane import ChatPane
 from console.widgets.home import HomeScreen
 from console.widgets.input_pane import InputPane
 from console.widgets.model_select import ModelSelectScreen
+from console.widgets.provider_select import ProviderSelectScreen, provider_rows
 from console.widgets.plan import PlanPane
 from console.widgets.project_select import ProjectSelectScreen
 from console.widgets.session_select import SessionSelectScreen
@@ -41,6 +43,8 @@ from console.widgets.welcome import FirstRunScreen
 
 EXAMPLES = ["Write tests for main.py", "Fix the off-by-one in pagination",
             "Use task(researcher) to study async SQLAlchemy"]
+
+logger = logging.getLogger(__name__)
 
 
 def _main_layout():
@@ -192,14 +196,21 @@ class OperatorConsole(App):
         self.missing_labels: list[str] = []
         self.missing: list[str] = []
         self.env = dict(os.environ) if env is None else dict(env)
-        self.preflight_checks = [c for c in check_env(self.env) if c.label == "E2B_API_KEY"] + check_models(self.env)
+        self.session_store = session_store
+        self._connections: list = []
+        self._discovered: dict = {}
+        self._load_provider_data()
+        self.preflight_checks = [c for c in check_env(self.env) if c.label == "E2B_API_KEY"] + check_models(
+            self.env, self._connections, self._discovered)
         self.missing_checks = [c for c in self.preflight_checks if not c.ok]
         self.missing_labels = missing(self.preflight_checks)
         self.missing = self.missing_labels
-        self.models = discover(self.env)
+        self.models = discover(self.env, self._connections, self._discovered)
         default = (DEFAULT_ALIAS if DEFAULT_ALIAS in self.models
-                   else next(iter(self.models), DEFAULT_ALIAS))
+                   else self._preferred_ref())
         self.selection = model_selection or ModelSelection(default)
+        if self.models and self.selection.alias not in self.models:
+            self.selection.set(self._preferred_ref())
         self.controller = AgentController(runner_factory)
         self.sandbox_id: str | None = (session_holder or {}).get("sandbox_id")
         self.connected = False
@@ -566,6 +577,8 @@ class OperatorConsole(App):
             self.action_cancel_run()
         elif cmd.kind == "connect":
             self.action_connect()
+        elif cmd.kind == "provider":
+            self._open_provider()
         elif cmd.kind == "models":
             self._list_models()
         elif cmd.kind == "model":
@@ -880,9 +893,96 @@ class OperatorConsole(App):
         except Exception:  # noqa: BLE001 - main screen may be unmounted (home active)
             pass
 
+    def _load_provider_data(self) -> None:
+        self._connections = []
+        self._discovered = {}
+        store = getattr(self, "session_store", None)
+        if store is not None:
+            try:
+                self._connections = store.connections()
+                self._discovered = store.discovered_models()
+            except Exception:  # noqa: BLE001 - provider data is best-effort
+                logger.warning("provider connections unavailable", exc_info=True)
+                self._connections, self._discovered = [], {}
+
+    def _preferred_ref(self) -> str:
+        if DEFAULT_ALIAS in self.models:
+            return DEFAULT_ALIAS
+        nebius = sorted(r for r in self.models if r.startswith("nebius/"))
+        if nebius:
+            return nebius[0]
+        for pid in PROVIDERS:
+            refs = sorted(r for r in self.models if r.startswith(f"{pid}/"))
+            if refs:
+                return refs[0]
+        return sorted(self.models)[0] if self.models else DEFAULT_ALIAS
+
+    def _refresh_models(self) -> None:
+        self._load_provider_data()
+        self.models = discover(self.env, self._connections, self._discovered)
+        if self.models and self.selection.alias not in self.models:
+            self.selection.set(self._preferred_ref())
+
+    def _store_list(self, fn) -> list:
+        store = getattr(self, "session_store", None)
+        if store is None:
+            return []
+        try:
+            return fn(store) or []
+        except Exception:  # noqa: BLE001 - favorites/recent are best-effort
+            return []
+
+    def _open_provider(self) -> None:
+        if self.session_store is None:
+            self.notify("Provider connections unavailable (no session store)", severity="warning")
+            return
+        self._load_provider_data()
+        customs = [c for c in self._connections if c.kind == "custom"]
+        connected = {c.provider_id for c in self._connections}
+        rows = provider_rows(PROVIDERS, customs, connected)
+        self.push_screen(ProviderSelectScreen(rows, store=self.session_store, env=self.env),
+                         self._on_provider_done)
+
+    def _on_provider_done(self, result) -> None:
+        self._refresh_models()
+        if self._main_setup_done:
+            try:
+                self._refresh_status()
+            except Exception:  # noqa: BLE001 - status bar may be unmounted
+                pass
+        elif isinstance(self.screen, HomeScreen):
+            try:
+                self.screen.set_model(self.current_alias)
+            except Exception:  # noqa: BLE001 - home may be mid-teardown
+                pass
+        if result:
+            count = sum(1 for s in self.models.values() if s.provider_id == result)
+            self.notify(f"Connected {result} — {count} models available")
+            self._open_model_picker()
+
+    def _open_model_picker(self) -> None:
+        if not self.models:
+            self.notify("No models available — run /provider to connect a provider "
+                        "or set NEBIUS_* in .env", severity="warning")
+            return
+        toggle = None
+        if self.session_store is not None:
+            def toggle(ref, _store=self.session_store):
+                try:
+                    return _store.toggle_favorite(ref)
+                except Exception:  # noqa: BLE001 - best-effort
+                    return False
+        self.push_screen(
+            ModelSelectScreen(self.models, self.current_alias,
+                              favorites=self._store_list(lambda s: s.favorites()),
+                              recent=self._store_list(lambda s: s.recent_picks()),
+                              on_toggle_favorite=toggle),
+            self._on_model_picked)
+
     def _list_models(self) -> None:
         if not self.models:
-            self.notify("No Nebius models configured — set NEBIUS_* in .env", severity="warning")
+            self.notify("No models available — run /provider to connect a provider "
+                        "or set NEBIUS_* in .env", severity="warning")
             return
         lines = [
             f"{'●' if alias == self.current_alias else '○'} {alias:<20} "
@@ -893,21 +993,26 @@ class OperatorConsole(App):
 
     def _change_model(self, alias: str) -> None:
         if not alias:
-            if not self.models:
-                self.notify("No Nebius models configured — set NEBIUS_* in .env", severity="warning")
-                return
-            self.push_screen(ModelSelectScreen(self.models, self.current_alias), self._on_model_picked)
+            self._open_model_picker()
             return
         try:
-            spec = resolve(alias, self.env)
+            spec = resolve(alias, self.env, self._connections, self._discovered)
         except UnknownModelError as exc:
             self.notify(str(exc), severity="error")
             return
         self._apply_model(spec.alias)
 
     def _on_model_picked(self, alias: str | None) -> None:
-        if alias:
+        if alias == "__connect__":
+            self._open_provider()
+        elif alias:
             self._apply_model(alias)
+            store = getattr(self, "session_store", None)
+            if store is not None:
+                try:
+                    store.record_pick(alias)
+                except Exception:  # noqa: BLE001 - recent picks are best-effort
+                    pass
 
     def _apply_model(self, alias: str) -> None:
         self.selection.set(alias)

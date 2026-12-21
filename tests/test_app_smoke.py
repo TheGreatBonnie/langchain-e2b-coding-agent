@@ -78,26 +78,26 @@ ENV_NEBIUS = {
 @pytest.mark.asyncio
 async def test_model_command_switches_alias():
     from console.runner import ScriptedRunner
-    sel = ModelSelection("deepseek-pro")
+    sel = ModelSelection("nebius/deepseek-pro")
     app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS, model_selection=sel)
     async with app.run_test() as pilot:
         app.query_one("#input").value = "/model deepseek-flash"
         await pilot.press("ctrl+enter")
         await pilot.pause()
-        assert sel.alias == "deepseek-flash"
-        assert app.current_alias == "deepseek-flash"
+        assert sel.alias == "nebius/deepseek-flash"
+        assert app.current_alias == "nebius/deepseek-flash"
 
 
 @pytest.mark.asyncio
 async def test_unknown_model_is_rejected():
     from console.runner import ScriptedRunner
-    sel = ModelSelection("deepseek-pro")
+    sel = ModelSelection("nebius/deepseek-pro")
     app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_NEBIUS, model_selection=sel)
     async with app.run_test() as pilot:
         app.query_one("#input").value = "/model nope"
         await pilot.press("ctrl+enter")
         await pilot.pause()
-        assert sel.alias == "deepseek-pro"
+        assert sel.alias == "nebius/deepseek-pro"
 
 
 @pytest.mark.asyncio
@@ -108,7 +108,7 @@ async def test_models_command_lists_without_error():
         app.query_one("#input").value = "/models"
         await pilot.press("ctrl+enter")
         await pilot.pause()
-        assert app.current_alias == "deepseek-pro"
+        assert app.current_alias == "nebius/deepseek-pro"
 
 
 @pytest.mark.asyncio

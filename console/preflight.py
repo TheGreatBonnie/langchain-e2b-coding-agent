@@ -28,14 +28,14 @@ def missing(checks: list[Check]) -> list[str]:
     return [c.label for c in checks if not c.ok]
 
 
-def check_models(env: Mapping[str, str]) -> list[Check]:
-    """Validate Nebius credentials and that at least one model pair is configured."""
+def check_models(env: Mapping[str, str], connections=(), discovered=None) -> list[Check]:
+    """Validate model availability: env-configured pairs and/or stored connections."""
     checks: list[Check] = []
-    key_ok = bool(env.get("NEBIUS_API_KEY"))
+    key_ok = bool(env.get("NEBIUS_API_KEY")) or bool(connections)
     checks.append(Check("NEBIUS_API_KEY", key_ok,
-                        "present" if key_ok else "missing — set NEBIUS_API_KEY in .env"))
-    specs = discover(env)
+                        "present" if key_ok else "missing — set NEBIUS_API_KEY in .env or run /provider"))
+    specs = discover(env, connections, discovered)
     detail = (f"{len(specs)} model(s): {', '.join(sorted(specs))}"
-              if specs else "no NEBIUS_*_MODEL/_BASE_URL pairs found")
+              if specs else "no models configured — run /provider or set NEBIUS_* pairs in .env")
     checks.append(Check("model catalog", bool(specs), detail))
     return checks

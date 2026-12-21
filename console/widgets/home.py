@@ -137,7 +137,7 @@ class HomeScreen(Screen):
         app = self.app
         models = getattr(app, "models", {}) or {}
         if not models:
-            text = "No Nebius models configured — set NEBIUS_* in .env"
+            text = "No models available — run /provider to connect a provider or set NEBIUS_* in .env"
         else:
             lines = []
             for alias, spec in sorted(models.items()):
@@ -164,6 +164,10 @@ class HomeScreen(Screen):
             return
         if cmd.kind == "sessions":
             self.app._open_sessions()
+            return
+        if cmd.kind == "provider":
+            # Stay on home: provider screen pushes over home and pops back.
+            self.app._open_provider()
             return
         if cmd.kind == "new":
             # _new_session lands on the home screen (already here): just reset.

@@ -262,10 +262,6 @@ def main() -> None:
         parser.error(f"unknown project '{args.project}' (available: {', '.join(project_names) or 'none'})")
     project_selection = ProjectSelection(name=args.project)
 
-    specs = discover(os.environ)
-    default = DEFAULT_ALIAS if DEFAULT_ALIAS in specs else next(iter(specs), DEFAULT_ALIAS)
-    selection = ModelSelection(default)
-
     lease = _SandboxLease(creator=lambda: _default_sandbox_creator(
         project_selection=project_selection, resume_sandbox_id=lease.resume_sandbox_id))
     sync_back = None if args.demo else _sandbox_sync_back(lease, project_selection, base)
@@ -285,6 +281,18 @@ def main() -> None:
             store = None
         if store is not None and store.available:
             session_store = store
+    provider_connections, provider_discovered = [], {}
+    if session_store is not None:
+        try:
+            provider_connections = session_store.connections()
+            provider_discovered = session_store.discovered_models()
+        except Exception:  # noqa: BLE001 - provider data is best-effort
+            provider_connections, provider_discovered = [], {}
+    specs = discover(os.environ, provider_connections, provider_discovered)
+    default = (DEFAULT_ALIAS if DEFAULT_ALIAS in specs
+               else next((r for r in sorted(specs) if r.startswith("nebius/")),
+                         next(iter(specs), DEFAULT_ALIAS)))
+    selection = ModelSelection(default)
     if args.continue_last and session_store is not None:
         row = session_store.latest()
         if row is not None:
@@ -296,13 +304,13 @@ def main() -> None:
     if args.demo:
         factory = _demo_factory
     else:
-        def factory(task: str, _lease=lease, _holder=holder, _saver=saver):
+        def factory(task: str, _lease=lease, _holder=holder, _saver=saver, _store=store):
             if _lease._pair is None:
                 # First sandbox build of this console: resume the holder's
                 # paused sandbox when one is recorded (--continue / /sessions).
                 _lease.resume_sandbox_id = _holder.get("sandbox_id")
             return _real_runner(task, selection.alias, lease=_lease,
-                                holder=_holder, saver=_saver)
+                                holder=_holder, saver=_saver, store=_store)
 
     first_run = False
     if not args.demo:
@@ -338,13 +346,20 @@ def main() -> None:
             store.close()
 
 
-def _real_runner(task: str, alias: str, lease=None, holder=None, saver=None):  # pragma: no cover - requires E2B credentials
+def _real_runner(task: str, alias: str, lease=None, holder=None, saver=None, store=None):  # pragma: no cover - requires E2B credentials
     from dotenv import load_dotenv
     from console.runner import RealRunner, build_chat_model
 
     load_dotenv()
     env = dict(os.environ)
-    model = build_chat_model(resolve(alias, env), env)
+    connections, discovered = [], {}
+    if store is not None:
+        try:
+            connections = store.connections()
+            discovered = store.discovered_models()
+        except Exception:  # noqa: BLE001 - provider data is best-effort
+            connections, discovered = [], {}
+    model = build_chat_model(resolve(alias, env, connections, discovered), env)
     if lease is None:
         lease = _SandboxLease()
     sandbox, backend = lease.get_or_create()

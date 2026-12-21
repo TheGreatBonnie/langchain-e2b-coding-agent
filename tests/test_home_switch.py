@@ -103,7 +103,7 @@ async def test_home_model_picker_stays_on_home():
         await pilot.press("enter")
         await pilot.pause()
         assert isinstance(app.screen, HomeScreen)
-        assert app.current_alias == "deepseek-flash"
+        assert app.current_alias == "nebius/deepseek-flash"
         assert "deepseek-flash" in _static_text(app.screen.query_one("#home-model", Static))
 
 
@@ -116,7 +116,7 @@ async def test_home_model_direct_arg_stays_on_home():
         await pilot.press("ctrl+enter")
         await pilot.pause()
         assert isinstance(app.screen, HomeScreen)
-        assert app.current_alias == "deepseek-flash"
+        assert app.current_alias == "nebius/deepseek-flash"
 
 
 @pytest.mark.asyncio
