@@ -7,6 +7,8 @@ import sqlite3
 import time
 from pathlib import Path
 
+from console.models import ConnectionRecord
+
 logger = logging.getLogger(__name__)
 
 
@@ -140,7 +142,29 @@ class SessionStore:
                     input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
                     last_error TEXT)"""
             )
+            self._conn.execute(
+                """CREATE TABLE IF NOT EXISTS connections (
+                    provider_id TEXT PRIMARY KEY, display_name TEXT, kind TEXT,
+                    base_url TEXT, api_key TEXT, created_at REAL, updated_at REAL)"""
+            )
+            self._conn.execute(
+                """CREATE TABLE IF NOT EXISTS discovered_models (
+                    provider_id TEXT, model_id TEXT, base_url TEXT, fetched_at REAL,
+                    PRIMARY KEY(provider_id, model_id))"""
+            )
+            self._conn.execute(
+                """CREATE TABLE IF NOT EXISTS favorites (
+                    model_ref TEXT PRIMARY KEY, created_at REAL)"""
+            )
+            self._conn.execute(
+                """CREATE TABLE IF NOT EXISTS recent_picks (
+                    model_ref TEXT PRIMARY KEY, picked_at REAL)"""
+            )
             self._conn.commit()
+            try:
+                os.chmod(self.db_path, 0o600)
+            except OSError:
+                pass
         except Exception as exc:  # noqa: BLE001 - storage must never block runs
             logger.warning("session metadata unavailable, running ephemeral: %s", exc)
             if self._conn is not None:
@@ -218,6 +242,111 @@ class SessionStore:
     def latest(self) -> dict | None:
         rows = self.list_recent(1)
         return rows[0] if rows else None
+
+    # --- provider connections (/provider) ---
+
+    def save_connection(self, record: ConnectionRecord) -> None:
+        if self._conn is None:
+            return
+        now = time.time()
+        self._conn.execute(
+            """INSERT INTO connections (provider_id, display_name, kind, base_url,
+                   api_key, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(provider_id) DO UPDATE SET
+                   display_name = excluded.display_name, kind = excluded.kind,
+                   base_url = excluded.base_url, api_key = excluded.api_key,
+                   updated_at = excluded.updated_at""",
+            (record.provider_id, record.display_name, record.kind,
+             record.base_url.rstrip("/"), record.api_key, now, now),
+        )
+        self._conn.commit()
+
+    def connections(self) -> list[ConnectionRecord]:
+        if self._conn is None:
+            return []
+        rows = self._conn.execute(
+            "SELECT * FROM connections ORDER BY display_name").fetchall()
+        return [ConnectionRecord(r["provider_id"], r["display_name"], r["kind"],
+                                 r["base_url"], r["api_key"]) for r in rows]
+
+    def delete_connection(self, provider_id: str) -> None:
+        if self._conn is None:
+            return
+        self._conn.execute(
+            "DELETE FROM connections WHERE provider_id = ?", (provider_id,))
+        self._conn.execute(
+            "DELETE FROM discovered_models WHERE provider_id = ?", (provider_id,))
+        self._conn.commit()
+
+    def replace_discovered(self, provider_id: str, models) -> None:
+        """models: Mapping[model_id, base_url]; replaces the provider's cache."""
+        if self._conn is None:
+            return
+        now = time.time()
+        self._conn.execute(
+            "DELETE FROM discovered_models WHERE provider_id = ?", (provider_id,))
+        self._conn.executemany(
+            "INSERT INTO discovered_models (provider_id, model_id, base_url, fetched_at)"
+            " VALUES (?, ?, ?, ?)",
+            [(provider_id, mid, base.rstrip("/"), now) for mid, base in dict(models).items()],
+        )
+        self._conn.commit()
+
+    def discovered_models(self) -> dict[str, dict[str, str]]:
+        if self._conn is None:
+            return {}
+        rows = self._conn.execute(
+            "SELECT provider_id, model_id, base_url FROM discovered_models"
+            " ORDER BY provider_id, model_id").fetchall()
+        out: dict[str, dict[str, str]] = {}
+        for r in rows:
+            out.setdefault(r["provider_id"], {})[r["model_id"]] = r["base_url"]
+        return out
+
+    def toggle_favorite(self, model_ref: str) -> bool:
+        if self._conn is None:
+            return False
+        exists = self._conn.execute(
+            "SELECT 1 FROM favorites WHERE model_ref = ?", (model_ref,)).fetchone()
+        if exists:
+            self._conn.execute(
+                "DELETE FROM favorites WHERE model_ref = ?", (model_ref,))
+            self._conn.commit()
+            return False
+        self._conn.execute(
+            "INSERT INTO favorites (model_ref, created_at) VALUES (?, ?)",
+            (model_ref, time.time()))
+        self._conn.commit()
+        return True
+
+    def favorites(self) -> list[str]:
+        if self._conn is None:
+            return []
+        rows = self._conn.execute(
+            "SELECT model_ref FROM favorites ORDER BY created_at, model_ref").fetchall()
+        return [r["model_ref"] for r in rows]
+
+    def record_pick(self, model_ref: str) -> None:
+        if self._conn is None:
+            return
+        self._conn.execute(
+            """INSERT INTO recent_picks (model_ref, picked_at) VALUES (?, ?)
+               ON CONFLICT(model_ref) DO UPDATE SET picked_at = excluded.picked_at""",
+            (model_ref, time.time()),
+        )
+        self._conn.execute(
+            """DELETE FROM recent_picks WHERE model_ref NOT IN
+                   (SELECT model_ref FROM recent_picks ORDER BY picked_at DESC LIMIT 20)""")
+        self._conn.commit()
+
+    def recent_picks(self, limit: int = 20) -> list[str]:
+        if self._conn is None:
+            return []
+        rows = self._conn.execute(
+            "SELECT model_ref FROM recent_picks ORDER BY picked_at DESC LIMIT ?",
+            (limit,)).fetchall()
+        return [r["model_ref"] for r in rows]
 
     def close(self) -> None:
         if self._conn is not None:

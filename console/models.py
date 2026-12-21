@@ -27,6 +27,15 @@ class ModelSpec:
     api_key_env: str = DEFAULT_API_KEY_ENV
 
 
+@dataclass(frozen=True)
+class ConnectionRecord:
+    provider_id: str
+    display_name: str
+    kind: str            # "builtin" | "custom"
+    base_url: str
+    api_key: str
+
+
 @dataclass
 class ModelSelection:
     """Mutable holder shared by the TUI and the runner factory closure."""
