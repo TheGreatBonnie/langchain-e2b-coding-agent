@@ -152,6 +152,9 @@ class HomeScreen(Screen):
             # Stay on home: provider screen pushes over home and pops back.
             self.app._open_provider()
             return
+        if cmd.kind == "quit":
+            self.app.exit()
+            return
         if cmd.kind == "new":
             # _new_session lands on the home screen (already here): just reset.
             self.app._new_session()

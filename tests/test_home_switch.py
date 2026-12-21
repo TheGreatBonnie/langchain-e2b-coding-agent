@@ -50,6 +50,26 @@ async def test_start_home_shows_home_first():
 
 
 @pytest.mark.asyncio
+async def test_home_quit_exits_instead_of_submitting_task():
+    builds = []
+
+    def factory(task):
+        builds.append(task)
+        from console.runner import ScriptedRunner
+        return ScriptedRunner([])
+
+    app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE, start_home=True)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#home-input").text = "/quit"
+        await pilot.press("ctrl+enter")
+        await pilot.pause()
+        assert app._exit is True     # exit requested…
+        assert builds == []          # …and "/quit" was not submitted as a task
+        assert isinstance(app.screen, HomeScreen)  # no detour through the main screen
+
+
+@pytest.mark.asyncio
 async def test_home_submit_switches_to_main_and_runs():
     app = OperatorConsole(_factory, env=ENV, session_store=SEEDED_STORE, start_home=True)
     async with app.run_test(size=(120, 40)) as pilot:
