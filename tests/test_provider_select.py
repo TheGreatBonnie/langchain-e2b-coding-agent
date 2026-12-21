@@ -65,3 +65,30 @@ async def test_connect_form_failure_saves_nothing(tmp_path):
         assert "401" in str(app.screen.query_one("#provider-error", Static).render())
     assert store.connections() == []
     store.close()
+
+
+@pytest.mark.asyncio
+async def test_connect_form_is_centered_panel_not_fullscreen(tmp_path):
+    from console.widgets.provider_select import ProviderConnectScreen
+    from pathlib import Path
+
+    store = SessionStore(tmp_path / "s.db")
+
+    class A(App):
+        CSS = Path("console/console.tcss").read_text()
+
+        def on_mount(self):
+            self.push_screen(ProviderConnectScreen(
+                "nebius", "Nebius Token Factory", kind="builtin", store=store, env={},
+                fetch_models_fn=lambda eps, k: {}))
+
+    app = A()
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        region = app.screen.query_one("#provider-connect").region
+        assert region.width == 78            # 65% of 120, like #model-select
+        assert region.x == (120 - region.width) // 2
+        # vertically centered (small auto-height panel), not top-pinned
+        assert abs((region.y + region.height / 2) - 20) <= 1
+        assert region.height <= 10
+    store.close()

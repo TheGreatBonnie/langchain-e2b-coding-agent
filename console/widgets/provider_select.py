@@ -188,7 +188,7 @@ class ProviderConnectScreen(ModalScreen[str]):
 
     def __init__(self, provider_id, name, *, kind, store, env,
                  fetch_models_fn=fetch_models_multi):
-        super().__init__(classes="palette-modal")
+        super().__init__()  # centered form panel (ModalScreen align: center middle), not top-anchored palette
         self.provider_id = provider_id
         self.display_name = name
         self.kind = kind
@@ -208,7 +208,10 @@ class ProviderConnectScreen(ModalScreen[str]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="provider-connect"):
-            yield Static(f"Connect {self.display_name or 'custom provider'}", classes="modal-title")
+            with Horizontal(classes="modal-search-row"):
+                yield Static(f"Connect {self.display_name or 'custom provider'}",
+                             classes="modal-title")
+                yield Static("esc", classes="modal-esc")
             if self.kind == "custom":
                 yield Input(placeholder="Name", id="provider-name", classes="modal-search")
             yield Input(placeholder=self._key_hint(), id="provider-key",
@@ -216,7 +219,8 @@ class ProviderConnectScreen(ModalScreen[str]):
             if self.kind == "custom":
                 yield Input(placeholder="Base URL", id="provider-base", classes="modal-search")
             yield Static("", id="provider-error")
-            yield Button("Submit", id="provider-submit")
+            with Horizontal(id="provider-actions"):
+                yield Button("Submit", id="provider-submit")
 
     def on_mount(self) -> None:
         self.query_one("#provider-key", Input).focus()
@@ -280,7 +284,7 @@ class ProviderAccountScreen(ModalScreen[str]):
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
     def __init__(self, provider_id, name):
-        super().__init__(classes="palette-modal")
+        super().__init__()  # centered like the connect form
         self.provider_id = provider_id
         self.display_name = name
 

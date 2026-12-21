@@ -15,9 +15,10 @@ ModalScreen { align: center middle; background: #00000099; }
 .session-tab { padding: 0 2; width: auto; color: $text-muted; }
 .session-tab-active { text-style: bold; color: $text; background: $surface-lighten-1; }
 .session-tab-new { padding: 0 2; width: auto; color: $accent; text-style: bold; }
-#approval, #model-select, #project-select, #first-run { padding: 1 3; background: $surface-darken-1; border: none; height: auto; }
+#approval, #model-select, #project-select, #first-run, #session-select, #provider-select, #provider-connect, #provider-account { padding: 1 3; background: $surface-darken-1; border: none; height: auto; }
 .modal-search-row { height: auto; margin-bottom: 1; }
 .modal-search { border: none; background: transparent; padding: 0; width: 1fr; }
+.modal-search:focus { border: none; }
 .modal-esc { color: $text-muted; width: auto; margin-left: 2; }
 .modal-footer { background: $surface-lighten-1; padding: 0 2; margin-top: 1; height: auto; }
 #command-suggest, #home-suggest { display: none; height: auto; max-height: 8; margin-bottom: 1; }
@@ -48,6 +49,12 @@ ModalScreen { align: center middle; background: #00000099; }
 #first-run .title { text-style: bold; }
 #model-select { width: 65%; max-width: 90; max-height: 80%; }
 #session-select { width: 65%; max-width: 90; max-height: 80%; }
+#provider-select { width: 65%; max-width: 90; max-height: 80%; }
+#provider-connect { width: 65%; max-width: 90; }
+#provider-account { width: 65%; max-width: 90; }
+#provider-connect .modal-title { width: 1fr; }
+#provider-actions { align: right middle; height: auto; margin-top: 1; }
+#provider-connect Button, #provider-account Button { background: #2f435f; border: none; min-width: 12; padding: 0 2; }
 #session-options { height: auto; max-height: 12; }
 #model-options { height: auto; max-height: 12; }
 HomeScreen { align: center middle; }
