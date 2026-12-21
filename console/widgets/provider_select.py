@@ -78,7 +78,6 @@ class ProviderSelectScreen(ModalScreen[str]):
         else:
             text.append("  ")
         text.append(row.name, style="white")
-        text.append(f"  {row.base_url}", style="dim")
         return text
 
     def _build_options(self, filter_text: str = "") -> list[Option]:

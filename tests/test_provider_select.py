@@ -92,3 +92,12 @@ async def test_connect_form_is_centered_panel_not_fullscreen(tmp_path):
         assert abs((region.y + region.height / 2) - 20) <= 1
         assert region.height <= 10
     store.close()
+
+
+def test_provider_row_prompt_shows_name_only():
+    """OpenCode-style rows: provider name (+ ✓ when connected), no base URL."""
+    rows = provider_rows(PROVIDERS, [], {"nebius"})
+    screen = ProviderSelectScreen(rows, store=None, env={})
+    by_id = {r.provider_id: r for r in rows}
+    assert str(screen._prompt(by_id["nebius"])) == "✓ Nebius Token Factory"
+    assert str(screen._prompt(by_id["openai"])) == "  OpenAI"
