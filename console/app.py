@@ -200,11 +200,7 @@ class OperatorConsole(App):
         self._connections: list = []
         self._discovered: dict = {}
         self._load_provider_data()
-        self.preflight_checks = [c for c in check_env(self.env) if c.label == "E2B_API_KEY"] + check_models(
-            self.env, self._connections, self._discovered)
-        self.missing_checks = [c for c in self.preflight_checks if not c.ok]
-        self.missing_labels = missing(self.preflight_checks)
-        self.missing = self.missing_labels
+        self._recompute_preflight()
         self.models = discover(self.env, self._connections, self._discovered)
         default = (DEFAULT_ALIAS if DEFAULT_ALIAS in self.models
                    else self._preferred_ref())
@@ -316,8 +312,7 @@ class OperatorConsole(App):
             q("#prompt-model", Static).update(f"console · {self.current_alias}")
         except Exception:  # noqa: BLE001 - prompt box always exists on main layout
             pass
-        checks = [c for c in check_env(self.env) if c.label == "E2B_API_KEY"] + check_models(self.env)
-        self.preflight_checks = checks
+        checks = self.preflight_checks
         self.missing_checks = [c for c in checks if not c.ok]
         self.missing_labels = missing(checks)
         self.missing = self.missing_labels
@@ -915,8 +910,21 @@ class OperatorConsole(App):
                 return refs[0]
         return sorted(self.models)[0] if self.models else DEFAULT_ALIAS
 
+    def _recompute_preflight(self) -> None:
+        """Single source of truth for readiness checks (env + saved providers).
+
+        Must run after any connection change: submits are blocked while a
+        check is missing, so env-only recomputation would ignore a fresh
+        /provider connect."""
+        self.preflight_checks = [c for c in check_env(self.env) if c.label == "E2B_API_KEY"] + check_models(
+            self.env, self._connections, self._discovered)
+        self.missing_checks = [c for c in self.preflight_checks if not c.ok]
+        self.missing_labels = missing(self.preflight_checks)
+        self.missing = self.missing_labels
+
     def _refresh_models(self) -> None:
         self._load_provider_data()
+        self._recompute_preflight()
         self.models = discover(self.env, self._connections, self._discovered)
         if self.models and self.selection.alias not in self.models:
             self.selection.set(self._preferred_ref())
