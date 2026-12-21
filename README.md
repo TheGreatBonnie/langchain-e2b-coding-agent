@@ -85,6 +85,22 @@ caches (`.venv`, `__pycache__`, …) are skipped. With `--project <name>` (or
 `/project`) only that subtree is uploaded and synced; with no selection the
 sandbox starts with an empty `projects/` (scratch mode).
 
+### Connecting providers (`/provider`)
+
+Run `/provider` in the console to connect an LLM provider in-TUI: pick
+**Nebius Token Factory**, **OpenRouter**, or **OpenAI**, paste the API key,
+and Submit — the key is validated against the provider's `/models` endpoint
+and its models are discovered live (Nebius fans out across its regions, so
+every region's models land in one group). Keys are stored host-side in the
+same `sessions.db` (mode `0600`, never uploaded to the E2B sandbox, never
+logged); a saved connection takes precedence over the matching env var, and
+`.env`-only setups keep working untouched. Custom OpenAI-compatible
+endpoints can be added from the same screen (name + base URL + key). In the
+`/model` picker, `ctrl+a` jumps straight to `/provider` and `ctrl+f`
+favorites a model; picks are remembered under Recent. Model refs are
+`provider/model` (e.g. `nebius/deepseek-pro`, `openrouter/anthropic/…`);
+bare legacy aliases still work.
+
 ---
 
 ## Architecture
@@ -284,10 +300,11 @@ state carry over).
 
 ### Change the model
 
-In the console: `/model` (picker) or `/model <alias>` — applies to the next
-run, conversation preserved. The catalog lives in `console/models.py`
-(alias → model id + region-bound base URL, discovered from `NEBIUS_*` env
-vars at startup).
+In the console: `/model` (picker) or `/model <provider/model>` — applies to
+the next run, conversation preserved. The catalog merges three sources in
+`console/models.py`: curated Nebius aliases from `NEBIUS_*` env vars,
+saved `/provider` connections, and their discovered models (cached in
+`sessions.db`).
 
 ### Modify agent behavior
 
