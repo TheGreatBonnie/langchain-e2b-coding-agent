@@ -1,7 +1,7 @@
 # Provider Connections (`/provider`) — Design
 
 - **Date:** 2026-12-21
-- **Status:** Design approved in chat (brainstorming + grilling, 6 decisions); spec pending user review before implementation planning.
+- **Status:** Approved by user 2026-12-21 (“Looks good”) after spec review; implementation plan follows.
 - **Scope:** Add OpenCode-style “connect an integration” to the Textual operator console: in-TUI provider connection (API-key entry), persisted credentials, live model discovery, and picker upgrades — for OpenAI-compatible providers only.
 
 ## 1. Context
