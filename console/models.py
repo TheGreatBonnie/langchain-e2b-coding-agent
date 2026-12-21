@@ -109,14 +109,22 @@ def region_of(base_url: str) -> str:
 
 def discover(env: Mapping[str, str], connections=(), discovered=None) -> dict[str, ModelSpec]:
     specs: dict[str, ModelSpec] = {}
-    model, base = env.get("NEBIUS_MODEL"), env.get("NEBIUS_BASE_URL")
-    if model and base:
-        specs[DEFAULT_ALIAS] = ModelSpec(DEFAULT_ALIAS, model, base.rstrip("/"))
-    for alias, prefix in _ALIAS_ENV_PREFIX.items():
-        model, base = env.get(f"{prefix}_MODEL"), env.get(f"{prefix}_BASE_URL")
+    # No key, no Nebius rows: curated env aliases are only available when a
+    # Nebius credential exists — the env key or a saved /provider connection.
+    saved_nebius_key = next(
+        (c.api_key for c in connections if c.provider_id == "nebius" and c.api_key), None)
+    has_nebius_key = bool(env.get("NEBIUS_API_KEY")) or saved_nebius_key is not None
+    if has_nebius_key:
+        model, base = env.get("NEBIUS_MODEL"), env.get("NEBIUS_BASE_URL")
         if model and base:
-            ref = f"nebius/{alias}"
-            specs[ref] = ModelSpec(ref, model, base.rstrip("/"))
+            specs[DEFAULT_ALIAS] = ModelSpec(DEFAULT_ALIAS, model, base.rstrip("/"),
+                                             api_key=saved_nebius_key)
+        for alias, prefix in _ALIAS_ENV_PREFIX.items():
+            model, base = env.get(f"{prefix}_MODEL"), env.get(f"{prefix}_BASE_URL")
+            if model and base:
+                ref = f"nebius/{alias}"
+                specs[ref] = ModelSpec(ref, model, base.rstrip("/"),
+                                       api_key=saved_nebius_key)
     discovered = discovered or {}
     for conn in connections:
         builtin = PROVIDERS.get(conn.provider_id)

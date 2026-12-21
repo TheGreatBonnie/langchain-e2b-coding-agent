@@ -24,6 +24,21 @@ def test_discover_skips_incomplete_pairs():
     assert discover({"NEBIUS_MODEL": "m"}) == {}
 
 
+def test_discover_hides_curated_nebius_without_any_key():
+    env = {k: v for k, v in ENV.items() if k != "NEBIUS_API_KEY"}
+    assert discover(env) == {}
+
+
+def test_discover_shows_curated_nebius_with_saved_connection_key():
+    from console.models import ConnectionRecord
+    env = {k: v for k, v in ENV.items() if k != "NEBIUS_API_KEY"}
+    conn = ConnectionRecord("nebius", "Nebius Token Factory", "builtin",
+                            "https://api.tokenfactory.uk-south1.nebius.com/v1", "sk-saved")
+    specs = discover(env, connections=[conn])
+    assert set(specs) == {"nebius/deepseek-pro", "nebius/deepseek-flash"}
+    assert specs["nebius/deepseek-pro"].api_key == "sk-saved"
+
+
 def test_resolve_unknown_lists_valid_aliases():
     with pytest.raises(UnknownModelError) as exc:
         resolve("nope", ENV)
