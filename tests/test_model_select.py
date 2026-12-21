@@ -18,7 +18,7 @@ async def test_picker_dismisses_with_highlighted_alias():
 
     class A(App):
         def on_mount(self):
-            self.push_screen(ModelSelectScreen(specs, "deepseek-pro"), self._got)
+            self.push_screen(ModelSelectScreen(specs, "nebius/deepseek-pro"), self._got)
 
         def _got(self, alias):
             self.picked = alias
@@ -36,7 +36,7 @@ async def test_picker_highlights_current_alias():
 
     class A(App):
         def on_mount(self):
-            self.push_screen(ModelSelectScreen(specs, "deepseek-pro"), self._got)
+            self.push_screen(ModelSelectScreen(specs, "nebius/deepseek-pro"), self._got)
 
         def _got(self, alias):
             self.picked = alias
@@ -45,7 +45,7 @@ async def test_picker_highlights_current_alias():
     async with app.run_test() as pilot:
         await pilot.press("enter")
         await pilot.pause()
-        assert app.picked == "deepseek-pro"
+        assert app.picked == "nebius/deepseek-pro"
 
 
 def test_main_loads_dotenv_before_discovering_models(tmp_path, monkeypatch):
@@ -76,7 +76,7 @@ def test_main_loads_dotenv_before_discovering_models(tmp_path, monkeypatch):
 
     entry.main()
 
-    assert captured["model_selection"].alias == "deepseek-flash"
+    assert captured["model_selection"].alias == "nebius/deepseek-flash"
     assert captured["first_run"] is False
     assert captured["demo"] is True
 
@@ -92,7 +92,7 @@ async def test_picker_is_palette_anchored_and_shrinks_on_narrow_terminals():
         CSS = css
 
         def on_mount(self):
-            self.push_screen(ModelSelectScreen(specs, "deepseek-pro"))
+            self.push_screen(ModelSelectScreen(specs, "nebius/deepseek-pro"))
 
     app = A()
     async with app.run_test(size=(120, 40)) as pilot:
@@ -107,3 +107,48 @@ async def test_picker_is_palette_anchored_and_shrinks_on_narrow_terminals():
         r = narrow.screen.query_one("#model-select").region
         assert r.width <= 57  # max-width: 95% of 60
         assert r.x == (60 - r.width) // 2
+
+
+@pytest.mark.asyncio
+async def test_picker_recent_first_and_ctrl_f_toggles_highlighted():
+    from console.models import ConnectionRecord
+    conn = ConnectionRecord("openrouter", "OpenRouter", "builtin",
+                            "https://openrouter.ai/api/v1", "k")
+    specs = discover(ENV, connections=[conn],
+                     discovered={"openrouter": {"x": "https://openrouter.ai/api/v1"}})
+    toggled = []
+
+    class A(App):
+        def on_mount(self):
+            self.push_screen(ModelSelectScreen(
+                specs, "nebius/deepseek-pro", favorites=["openrouter/x"],
+                recent=["openrouter/x"], on_toggle_favorite=toggled.append))
+
+    app = A()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        enabled = [o.id for o in app.screen._built if not o.disabled]
+        assert enabled[0] == "openrouter/x"          # Recent group first
+        assert enabled.count("openrouter/x") == 1     # deduped across groups
+        await pilot.press("ctrl+f")                   # highlight starts on current model
+        assert toggled == ["nebius/deepseek-pro"]
+
+
+@pytest.mark.asyncio
+async def test_picker_ctrl_a_from_search_focus_dismisses_connect():
+    specs = discover(ENV)
+
+    class A(App):
+        def on_mount(self):
+            self.push_screen(ModelSelectScreen(specs, "nebius/deepseek-pro"), self._got)
+
+        def _got(self, result):
+            self.picked = result
+
+    app = A()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.screen.query_one("#model-search").focus()
+        await pilot.press("ctrl+a")
+        await pilot.pause()
+        assert app.picked == "__connect__"

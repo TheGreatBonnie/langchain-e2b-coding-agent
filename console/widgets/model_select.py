@@ -3,18 +3,25 @@ from __future__ import annotations
 
 from rich.text import Text
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from console.models import ModelSpec, region_of
+from console.models import PROVIDERS, ModelSpec, region_of
 
 
 def _hints_text() -> Text:
     text = Text()
     text.append("select", style="white")
     text.append(" enter", style="dim")
+    text.append("   ·   ", style="dim")
+    text.append("favorite", style="white")
+    text.append(" ctrl+f", style="dim")
+    text.append("   ·   ", style="dim")
+    text.append("connect integration", style="white")
+    text.append(" ctrl+a", style="dim")
     text.append("   ·   ", style="dim")
     text.append("close", style="white")
     text.append(" esc", style="dim")
@@ -24,12 +31,19 @@ def _hints_text() -> Text:
 class ModelSelectScreen(ModalScreen[str]):
     BINDINGS = [("escape", "cancel", "Cancel"),
                 ("down", "cursor_down", "Next"),
-                ("up", "cursor_up", "Previous")]
+                ("up", "cursor_up", "Previous"),
+                Binding("ctrl+f", "toggle_favorite", "Favorite", priority=True),
+                Binding("ctrl+a", "connect", "Connect integration", priority=True)]
 
-    def __init__(self, specs: dict[str, ModelSpec], current: str):
+    def __init__(self, specs: dict[str, ModelSpec], current: str, *,
+                 favorites=(), recent=(), on_toggle_favorite=None):
         super().__init__(classes="palette-modal")
         self.specs = specs
         self.current = current
+        self.favorites = list(favorites)
+        self.recent = list(recent)
+        self.on_toggle_favorite = on_toggle_favorite
+        self._filter = ""
         self._built: list[Option] = []
 
     def _prompt(self, alias: str) -> Text:
@@ -54,14 +68,32 @@ class ModelSelectScreen(ModalScreen[str]):
             return needle in haystack
 
         groups: list[tuple[str, list[str]]] = []
-        if self.current in self.specs and matches(self.current):
-            groups.append(("Current", [self.current]))
-        by_region: dict[str, list[str]] = {}
+        shown: set[str] = set()
+
+        def take(aliases) -> list[str]:
+            out = []
+            for a in aliases:
+                if a in self.specs and a not in shown and matches(a):
+                    shown.add(a)
+                    out.append(a)
+            return out
+
+        recent = take(self.recent)
+        if recent:
+            groups.append(("Recent", recent))
+        favorites = take(self.favorites)
+        if favorites:
+            groups.append(("Favorites", favorites))
+        by_provider: dict[str, list[str]] = {}
         for alias in sorted(self.specs):
-            if alias == self.current or not matches(alias):
-                continue
-            by_region.setdefault(region_of(self.specs[alias].base_url), []).append(alias)
-        groups.extend((region, by_region[region]) for region in sorted(by_region))
+            by_provider.setdefault(self.specs[alias].provider_id, []).append(alias)
+        ordered_pids = [p for p in PROVIDERS if p in by_provider]
+        ordered_pids += sorted(p for p in by_provider if p not in PROVIDERS)
+        for pid in ordered_pids:
+            aliases = take(by_provider[pid])
+            if aliases:
+                title = PROVIDERS[pid].name if pid in PROVIDERS else pid
+                groups.append((title, aliases))
 
         options: list[Option] = []
         for title, aliases in groups:
@@ -110,6 +142,7 @@ class ModelSelectScreen(ModalScreen[str]):
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id != "model-search":
             return
+        self._filter = event.value
         options = self.query_one(OptionList)
         options.clear_options()
         options.add_options(self._build_options(event.value))
@@ -129,6 +162,27 @@ class ModelSelectScreen(ModalScreen[str]):
 
     def action_cursor_up(self) -> None:
         self.query_one(OptionList).action_cursor_up()
+
+    def action_toggle_favorite(self) -> None:
+        ref = self._selected_alias()
+        if not ref:
+            return
+        if self.on_toggle_favorite:
+            self.on_toggle_favorite(ref)
+        if ref in self.favorites:
+            self.favorites.remove(ref)
+        else:
+            self.favorites.append(ref)
+        options = self.query_one(OptionList)
+        options.clear_options()
+        options.add_options(self._build_options(self._filter))
+        for idx, option in enumerate(self._built):
+            if option.id == ref:
+                options.highlighted = idx
+                break
+
+    def action_connect(self) -> None:
+        self.dismiss("__connect__")
 
     def action_cancel(self) -> None:
         self.dismiss(None)
