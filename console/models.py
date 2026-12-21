@@ -1,4 +1,4 @@
-"""Nebius model catalog: alias -> (model id, region-bound base URL).
+"""Provider/model catalog: live-discovered models of saved connections.
 
 Dependency-free by design so the TUI layer can import it without pulling in
 langchain. The only LangChain construction point is runner.build_chat_model.
@@ -10,13 +10,6 @@ from dataclasses import dataclass
 
 DEFAULT_ALIAS = "nebius/deepseek-pro"
 DEFAULT_API_KEY_ENV = "NEBIUS_API_KEY"
-
-_ALIAS_ENV_PREFIX = {
-    "deepseek-flash": "NEBIUS_DEEPSEEK_FLASH",
-    "deepseek-flash-fast": "NEBIUS_DEEPSEEK_FLASH_FAST",
-    "glm-flash": "NEBIUS_GLM_5_3_FLASH",
-    "minimax-flash": "NEBIUS_MINIMAX_M3_1_FLASH",
-}
 
 
 @dataclass(frozen=True)
@@ -108,23 +101,13 @@ def region_of(base_url: str) -> str:
 
 
 def discover(env: Mapping[str, str], connections=(), discovered=None) -> dict[str, ModelSpec]:
+    """Catalog = live-discovered models of saved connections only.
+
+    Env model/base pairs never list rows by themselves: a provider's models
+    appear after its API key is added via /provider (which validates the key
+    and caches the provider's live /models list). `env` is retained for
+    signature compatibility with existing callers."""
     specs: dict[str, ModelSpec] = {}
-    # No key, no Nebius rows: curated env aliases are only available when a
-    # Nebius credential exists — the env key or a saved /provider connection.
-    saved_nebius_key = next(
-        (c.api_key for c in connections if c.provider_id == "nebius" and c.api_key), None)
-    has_nebius_key = bool(env.get("NEBIUS_API_KEY")) or saved_nebius_key is not None
-    if has_nebius_key:
-        model, base = env.get("NEBIUS_MODEL"), env.get("NEBIUS_BASE_URL")
-        if model and base:
-            specs[DEFAULT_ALIAS] = ModelSpec(DEFAULT_ALIAS, model, base.rstrip("/"),
-                                             api_key=saved_nebius_key)
-        for alias, prefix in _ALIAS_ENV_PREFIX.items():
-            model, base = env.get(f"{prefix}_MODEL"), env.get(f"{prefix}_BASE_URL")
-            if model and base:
-                ref = f"nebius/{alias}"
-                specs[ref] = ModelSpec(ref, model, base.rstrip("/"),
-                                       api_key=saved_nebius_key)
     discovered = discovered or {}
     for conn in connections:
         builtin = PROVIDERS.get(conn.provider_id)
