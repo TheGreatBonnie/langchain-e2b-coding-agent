@@ -505,11 +505,13 @@ class RealRunner(SessionRunner):
 
 
 def build_chat_model(spec: ModelSpec, env):
-    """Construct the OpenAI-compatible chat client for a Nebius model alias."""
+    """Construct the OpenAI-compatible chat client for a model spec."""
     from langchain_openai import ChatOpenAI
 
-    key = env.get(spec.api_key_env)
+    key = spec.api_key or env.get(spec.api_key_env)
     if not key:
-        raise ValueError(f"{spec.api_key_env} is not set; cannot use model '{spec.alias}'")
+        raise ValueError(
+            f"no API key for model '{spec.alias}': run /provider to connect "
+            f"{spec.provider_id}, or set {spec.api_key_env} in .env")
     return ChatOpenAI(model=spec.model, base_url=spec.base_url, api_key=key,
                       temperature=0, streaming=True)

@@ -14,10 +14,10 @@ ENV = {
 
 def test_discover_includes_default_and_aliases_and_strips_slash():
     specs = discover(ENV)
-    assert set(specs) == {"deepseek-pro", "deepseek-flash"}
+    assert set(specs) == {"nebius/deepseek-pro", "nebius/deepseek-flash"}
     assert specs[DEFAULT_ALIAS].model == "deepseek-ai/DeepSeek-V4-Pro-0813"
-    assert specs["deepseek-flash"].base_url == "https://api.tokenfactory.us-north1.nebius.com/v1"
-    assert specs["deepseek-flash"].api_key_env == "NEBIUS_API_KEY"
+    assert specs["nebius/deepseek-flash"].base_url == "https://api.tokenfactory.us-north1.nebius.com/v1"
+    assert specs["nebius/deepseek-flash"].api_key_env == "NEBIUS_API_KEY"
 
 
 def test_discover_skips_incomplete_pairs():
@@ -53,3 +53,52 @@ def test_build_chat_model_rejects_missing_key():
     spec = ModelSpec(alias="x", model="m", base_url="https://h/v1")
     with pytest.raises(ValueError, match="NEBIUS_API_KEY"):
         build_chat_model(spec, {})
+
+
+def test_discover_keys_are_refs():
+    specs = discover(ENV)
+    assert set(specs) == {"nebius/deepseek-pro", "nebius/deepseek-flash"}
+    assert specs["nebius/deepseek-flash"].provider_id == "nebius"
+
+
+def test_discover_merges_connections_and_discovered():
+    from console.models import ConnectionRecord
+    conn = ConnectionRecord("openrouter", "OpenRouter", "builtin",
+                            "https://openrouter.ai/api/v1", "sk-or")
+    specs = discover(ENV, connections=[conn],
+                     discovered={"openrouter": {"anthropic/claude-x": "https://openrouter.ai/api/v1",
+                                                "deepseek/deepseek-chat": "https://openrouter.ai/api/v1"}})
+    assert specs["openrouter/anthropic/claude-x"].model == "anthropic/claude-x"
+    assert specs["openrouter/anthropic/claude-x"].api_key == "sk-or"
+    assert specs["openrouter/deepseek/deepseek-chat"].base_url == "https://openrouter.ai/api/v1"
+
+
+def test_discovered_nebius_models_keep_their_region_base():
+    from console.models import ConnectionRecord
+    conn = ConnectionRecord("nebius", "Nebius Token Factory", "builtin",
+                            "https://api.tokenfactory.uk-south1.nebius.com/v1", "k")
+    specs = discover({}, connections=[conn], discovered={"nebius": {
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017": "https://api.tokenfactory.us-north1.nebius.com/v1",
+        "zai-org/GLM-5.3-Flash": "https://api.tokenfactory.eu-south1.nebius.com/v1"}})
+    assert specs["nebius/deepseek-ai/DeepSeek-V4.1-Flash-1017"].base_url.endswith("us-north1.nebius.com/v1")
+    assert specs["nebius/zai-org/GLM-5.3-Flash"].base_url.endswith("eu-south1.nebius.com/v1")
+
+
+def test_provider_endpoints_put_env_override_first():
+    from console.models import PROVIDERS, provider_endpoints
+    assert provider_endpoints("nebius", {}) == PROVIDERS["nebius"].endpoints
+    eps = provider_endpoints("nebius", {"NEBIUS_BASE_URL": "https://custom.example/v1/"})
+    assert eps[0] == "https://custom.example/v1" and len(eps) == 4
+
+
+def test_resolve_accepts_ref_and_bare_legacy_alias():
+    assert resolve("nebius/deepseek-pro", ENV).model == ENV["NEBIUS_MODEL"]
+    assert resolve("deepseek-pro", ENV).model == ENV["NEBIUS_MODEL"]
+
+
+def test_build_chat_model_prefers_spec_key_over_env():
+    from console.runner import build_chat_model
+    spec = ModelSpec(alias="openrouter/x", model="x", base_url="https://h/v1",
+                     api_key_env="OPENROUTER_API_KEY", provider_id="openrouter", api_key="sk-spec")
+    model = build_chat_model(spec, {"OPENROUTER_API_KEY": "sk-env"})
+    assert model.openai_api_key.get_secret_value() == "sk-spec"
