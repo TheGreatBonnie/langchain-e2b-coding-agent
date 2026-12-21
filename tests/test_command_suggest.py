@@ -86,7 +86,7 @@ async def test_main_prompt_arg_completion_for_model():
         await pilot.pause()
         # Enter executes the completed arg command (applies the alias),
         # it does not merely fill the input.
-        assert app.current_alias == "deepseek-flash"
+        assert app.current_alias == "nebius/deepseek-flash"
         assert inp.value == ""
         assert builds == []
 

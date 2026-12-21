@@ -31,8 +31,9 @@ class Suggestion:
 # run is active, not a slash command users pick from a menu).
 COMMANDS: tuple[CommandInfo, ...] = (
     CommandInfo("help", "Show help and keyboard shortcuts"),
-    CommandInfo("model", "Switch Nebius model for the next run", takes_arg=True),
+    CommandInfo("model", "Switch model for the next run", takes_arg=True),
     CommandInfo("models", "List available models"),
+    CommandInfo("provider", "Connect a model provider (API key)"),
     CommandInfo("project", "Select the project uploaded to the sandbox", takes_arg=True),
     CommandInfo("sessions", "Resume a saved session"),
     CommandInfo("new", "Start a new session"),
