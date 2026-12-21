@@ -522,7 +522,7 @@ class OperatorConsole(App):
         widget.hide()
         if submit_on_enter:
             # Enter executes the highlighted suggestion (OpenCode-style):
-            # arg-taking commands submit bare ("/model") so their picker
+            # arg-taking commands submit bare ("/models") so their picker
             # opens; arg completions submit the full line and apply directly.
             self.action_submit_task()
         return True
@@ -580,9 +580,7 @@ class OperatorConsole(App):
         elif cmd.kind == "provider":
             self._open_provider()
         elif cmd.kind == "models":
-            self._list_models()
-        elif cmd.kind == "model":
-            self._change_model(cmd.arg)
+            self._change_models(cmd.arg)
         elif cmd.kind == "project":
             self._change_project(cmd.arg)
         elif cmd.kind == "quit":
@@ -979,19 +977,7 @@ class OperatorConsole(App):
                               on_toggle_favorite=toggle),
             self._on_model_picked)
 
-    def _list_models(self) -> None:
-        if not self.models:
-            self.notify("No models available — run /provider to connect a provider "
-                        "or set NEBIUS_* in .env", severity="warning")
-            return
-        lines = [
-            f"{'●' if alias == self.current_alias else '○'} {alias:<20} "
-            f"{spec.model}  [{region_of(spec.base_url)}]"
-            for alias, spec in sorted(self.models.items())
-        ]
-        self.query_one(ChatPane).write_catalog(lines)
-
-    def _change_model(self, alias: str) -> None:
+    def _change_models(self, alias: str) -> None:
         if not alias:
             self._open_model_picker()
             return

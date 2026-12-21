@@ -39,12 +39,12 @@ async def test_provider_command_opens_screen_and_ref_model_switches(tmp_path):
         assert isinstance(app.screen, ProviderSelectScreen)
         await pilot.press("escape")
         await pilot.pause()
-        app.query_one("#input").value = "/model openrouter/x/y"
+        app.query_one("#input").value = "/models openrouter/x/y"
         await pilot.press("ctrl+enter")
         await pilot.pause()
         assert sel.alias == "openrouter/x/y"
         # legacy bare alias still accepted as input, lands on the ref
-        app.query_one("#input").value = "/model deepseek-pro"
+        app.query_one("#input").value = "/models deepseek-pro"
         await pilot.press("ctrl+enter")
         await pilot.pause()
         assert sel.alias == "nebius/deepseek-pro"

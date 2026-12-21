@@ -92,9 +92,8 @@ class HomeScreen(Screen):
                     self._model_line_text(),
                     classes="muted", id="home-model",
                 )
-            yield Static("", id="home-catalog")
             yield Static(
-                "enter run · /model switch model · esc skip · ctrl+q quit",
+                "enter run · /models switch model · esc skip · ctrl+q quit",
                 classes="muted",
             )
 
@@ -133,31 +132,15 @@ class HomeScreen(Screen):
         self.project_name = name
         self._refresh_model_line()
 
-    def _show_catalog(self) -> None:
-        app = self.app
-        models = getattr(app, "models", {}) or {}
-        if not models:
-            text = "No models available — run /provider to connect a provider or set NEBIUS_* in .env"
-        else:
-            lines = []
-            for alias, spec in sorted(models.items()):
-                marker = "●" if alias == getattr(app, "current_alias", None) else "○"
-                lines.append(f"{marker} {alias:<20} {spec.model}  [{region_of(spec.base_url)}]")
-            text = "\n".join(lines)
-        self.query_one("#home-catalog", Static).update(text)
-
     def _submit_text(self, text: str) -> None:
         text = text.strip()
         if not text:
             return
         cmd = commands.parse(text, AgentStatus.IDLE)
-        if cmd.kind == "model":
+        if cmd.kind == "models":
             # Stay on home: picker pushes over home and pops back on dismiss;
             # direct alias applies in place. No root switch.
-            self.app._change_model(cmd.arg)
-            return
-        if cmd.kind == "models":
-            self._show_catalog()
+            self.app._change_models(cmd.arg)
             return
         if cmd.kind == "project":
             self.app._change_project(cmd.arg)
@@ -216,8 +199,8 @@ class HomeScreen(Screen):
         self._home_suggest_suppress = insert
         widget.hide()
         if submit_on_enter:
-            # Enter executes (bare /model opens its picker via _submit_text's
-            # parse; /model <alias> applies directly). _submit_text strips.
+            # Enter executes (bare /models opens its picker via _submit_text's
+            # parse; /models <alias> applies directly). _submit_text strips.
             self._submit_text(insert)
         return True
 

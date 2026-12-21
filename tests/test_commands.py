@@ -24,6 +24,7 @@ from console.commands import Command
 
 
 def test_model_commands_parse():
-    assert parse("/model", AgentStatus.IDLE) == Command("model", "")
-    assert parse("/model deepseek-flash", AgentStatus.IDLE) == Command("model", "deepseek-flash")
+    assert parse("/models", AgentStatus.IDLE) == Command("models", "")
+    assert parse("/models deepseek-flash", AgentStatus.IDLE) == Command("models", "deepseek-flash")
+    assert parse("/model", AgentStatus.IDLE) == Command("help", "/model")
     assert parse("/models", AgentStatus.RUNNING) == Command("models", "")

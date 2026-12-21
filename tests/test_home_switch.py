@@ -94,7 +94,7 @@ async def test_home_model_picker_stays_on_home():
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
         assert isinstance(app.screen, HomeScreen)
-        app.screen.query_one("#home-input").text = "/model"
+        app.screen.query_one("#home-input").text = "/models"
         await pilot.press("ctrl+enter")
         await pilot.pause()
         assert isinstance(app.screen, ModelSelectScreen)
@@ -112,7 +112,7 @@ async def test_home_model_direct_arg_stays_on_home():
     app = OperatorConsole(_factory, env=ENV_TWO_MODELS, start_home=True)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        app.screen.query_one("#home-input").text = "/model deepseek-flash"
+        app.screen.query_one("#home-input").text = "/models deepseek-flash"
         await pilot.press("ctrl+enter")
         await pilot.pause()
         assert isinstance(app.screen, HomeScreen)
@@ -120,18 +120,15 @@ async def test_home_model_direct_arg_stays_on_home():
 
 
 @pytest.mark.asyncio
-async def test_home_models_lists_on_home():
-    from textual.widgets import Static
-
+async def test_home_models_unknown_ref_stays_on_home():
     app = OperatorConsole(_factory, env=ENV_TWO_MODELS, start_home=True)
     async with app.run_test(size=(120, 40)) as pilot:
         await pilot.pause()
-        app.screen.query_one("#home-input").text = "/models"
+        app.screen.query_one("#home-input").text = "/models nope"
         await pilot.press("ctrl+enter")
         await pilot.pause()
         assert isinstance(app.screen, HomeScreen)
-        catalog = _static_text(app.screen.query_one("#home-catalog", Static))
-        assert "deepseek-pro" in catalog and "deepseek-flash" in catalog
+        assert app.current_alias == "nebius/deepseek-pro"
 
 
 @pytest.mark.asyncio

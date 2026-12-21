@@ -38,7 +38,7 @@ model/project) and switches to the main screen on submit.
 - **Prompt box:** at the bottom of the chat column, with the selected model
   shown inside it. Typing `/` opens **slash-command autosuggest** (filter as
   you type; `↑`/`↓` navigate, `Enter` executes the highlighted command,
-  `Tab` completes without submitting, `Esc` dismisses; `/model` and
+  `Tab` completes without submitting, `Esc` dismisses; `/models` and
   `/project` complete their arguments too).
 - **Footer:** the **status bar** — run state (`idle/running/…`), model,
   sandbox ID, plan progress, elapsed time, tool-error count, and cumulative
@@ -52,9 +52,9 @@ Every rejected tool call and failure renders persistently in the transcript;
 finishing lines state the stop reason, duration, tool-error count, and token
 usage.
 
-**Slash commands:** `/help`, `/model [alias]`, `/models`, `/project [name]`,
-`/sessions`, `/new`, `/cancel`, `/connect`, `/diff`, `/demo`, `/quit`.
-Unknown `/xyz` falls back to help. `/model` with no argument opens the model
+**Slash commands:** `/help`, `/models [ref]`, `/project [name]`,
+`/sessions`, `/new`, `/cancel`, `/connect`, `/provider`, `/diff`, `/demo`, `/quit`.
+Unknown `/xyz` falls back to help. `/models` with no argument opens the model
 picker; model changes apply to the next run (the session continues on the
 same thread).
 
@@ -96,7 +96,7 @@ same `sessions.db` (mode `0600`, never uploaded to the E2B sandbox, never
 logged); a saved connection takes precedence over the matching env var, and
 `.env`-only setups keep working untouched. Custom OpenAI-compatible
 endpoints can be added from the same screen (name + base URL + key). In the
-`/model` picker, `ctrl+a` jumps straight to `/provider` and `ctrl+f`
+`/models` picker, `ctrl+a` jumps straight to `/provider` and `ctrl+f`
 favorites a model; picks are remembered under Recent. Model refs are
 `provider/model` (e.g. `nebius/deepseek-pro`, `openrouter/anthropic/…`);
 bare legacy aliases still work.
@@ -135,8 +135,8 @@ bare legacy aliases still work.
 | **Agent framework** | [Deep Agents](https://github.com/langchain-ai/deepagents) | `create_deep_agent()` wires memory, skills, subagents, backend, and tooling into a stateful agent graph |
 | **Sandbox** | [E2B](https://e2b.dev) | Isolated cloud sandbox where all code execution happens; **paused** (not destroyed) on console exit so sessions can resume |
 | **Sandbox backend** | [LangChain E2B](https://python.langchain.com/docs/integrations/tools/e2b/) + `DiffTrackingBackend` proxy | Bridges E2B into Deep Agents, auto-provides `execute`, `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `ls`; the proxy captures unified diffs for inline rendering and is registered against `SandboxBackendProtocol` so the `execute` tool stays visible to the model |
-| **LLM** | [Nebius](https://nebius.com) (OpenAI-compatible) | Region-bound endpoints per alias (`deepseek-pro` default, `deepseek-flash`, `deepseek-flash-fast`, `glm-flash`, `minimax-flash`); switchable in-session with `/model` |
-| **Console UI** | [Textual](https://textual.textualize.io) | Home screen, streaming chat, approval modals, palette pickers (`/model`, `/project`, `/sessions`), autosuggest, session tabs, footer status bar |
+| **LLM** | [Nebius](https://nebius.com) (OpenAI-compatible) | Region-bound endpoints per alias (`deepseek-pro` default, `deepseek-flash`, `deepseek-flash-fast`, `glm-flash`, `minimax-flash`); switchable in-session with `/models` |
+| **Console UI** | [Textual](https://textual.textualize.io) | Home screen, streaming chat, approval modals, palette pickers (`/models`, `/project`, `/sessions`), autosuggest, session tabs, footer status bar |
 | **Persistence** | SQLite (`langgraph-checkpoint-sqlite` + `console/session_store.py`) | Durable LangGraph checkpoints + session metadata under `~/.config/coding-agent/`; degrades to ephemeral in-memory state if unavailable |
 | **Web search** | DuckDuckGo (via langchain-community, host-side) | Research capability for the `researcher` subagent; loaded through a guarded import (see Usage notes) |
 
@@ -264,8 +264,9 @@ cp .env.example .env
 | `CODING_AGENT_HOME` | Optional | State directory override (default `~/.config/coding-agent`) |
 | `OPENROUTER_API_KEY` | Headless only | Only for the legacy `coding_agent.py` entry point's model |
 
-An alias appears in `/model` only when both its model and base-URL variables
-are set. All aliases share `NEBIUS_API_KEY`.
+An alias appears in `/models` only when both its model and base-URL variables
+are set **and** a Nebius key is configured (`NEBIUS_API_KEY` in env, or a
+saved `/provider` connection). All aliases share `NEBIUS_API_KEY`.
 
 ---
 
@@ -288,7 +289,7 @@ uv run python -m console --continue
 uv run python -m console --demo
 ```
 
-In-session: `/model` to switch models (picker or `/model <alias>`),
+In-session: `/models` to switch models (picker or `/models <ref>`),
 `/project` to select the uploaded project, `/sessions` to resume a past
 session, `/new` or the `+` tab for a fresh session, `Ctrl+C` to cancel a
 run, and follow-up messages continue the same session (thread + sandbox
@@ -300,7 +301,7 @@ state carry over).
 
 ### Change the model
 
-In the console: `/model` (picker) or `/model <provider/model>` — applies to
+In the console: `/models` (picker) or `/models <provider/model>` — applies to
 the next run, conversation preserved. The catalog merges three sources in
 `console/models.py`: curated Nebius aliases from `NEBIUS_*` env vars,
 saved `/provider` connections, and their discovered models (cached in

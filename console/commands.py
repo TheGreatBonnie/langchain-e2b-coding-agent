@@ -31,8 +31,7 @@ class Suggestion:
 # run is active, not a slash command users pick from a menu).
 COMMANDS: tuple[CommandInfo, ...] = (
     CommandInfo("help", "Show help and keyboard shortcuts"),
-    CommandInfo("model", "Switch model for the next run", takes_arg=True),
-    CommandInfo("models", "List available models"),
+    CommandInfo("models", "Select a model (picker or /models <ref>)", takes_arg=True),
     CommandInfo("provider", "Connect a model provider (API key)"),
     CommandInfo("project", "Select the project uploaded to the sandbox", takes_arg=True),
     CommandInfo("sessions", "Resume a saved session"),
@@ -56,7 +55,7 @@ def command_suggestions(
     """Suggestions for prompt text starting with '/', OpenCode-style.
 
     Before any space: command names (prefix matches first, then substring).
-    After `/model ` or `/project `: argument completion from the live
+    After `/models ` or `/project `: argument completion from the live
     alias/project lists."""
     if not text.startswith("/"):
         return []
@@ -74,10 +73,10 @@ def command_suggestions(
     head, _, rest = body.partition(" ")
     head = head.lower()
     partial = rest.strip().lower()
-    if head == "model":
+    if head == "models":
         descs = model_descriptions or {}
         return [
-            Suggestion(f"/model {alias}", alias, descs.get(alias, "model"))
+            Suggestion(f"/models {alias}", alias, descs.get(alias, "model"))
             for alias in sorted(model_aliases) if partial in alias.lower()
         ]
     if head == "project":

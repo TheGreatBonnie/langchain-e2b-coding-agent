@@ -19,7 +19,7 @@ def _factory_factory(builds):
 
 def test_registry_covers_user_commands_with_descriptions():
     names = {c.name for c in COMMANDS}
-    assert {"help", "model", "models", "project", "sessions", "new",
+    assert {"help", "models", "project", "sessions", "new",
             "cancel", "connect", "diff", "quit"} <= names
     assert all(c.description.strip() for c in COMMANDS)
 
@@ -28,16 +28,15 @@ def test_suggestions_root_and_prefix():
     root = command_suggestions("/")
     assert {s.label for s in root} == {f"/{c.name}" for c in COMMANDS}
     mo = command_suggestions("/mo")
-    assert [s.label for s in mo][:2] == ["/model", "/models"]  # prefix matches first
-    assert "/demo" in [s.label for s in mo]  # substring match follows
+    assert [s.label for s in mo] == ["/models", "/demo"]  # prefix match first, substring follows
     assert command_suggestions("hello") == []
 
 
 def test_suggestions_model_and_project_args():
     aliases = ["deepseek-pro", "deepseek-flash", "glm-flash"]
     descs = {a: f"model-{a}" for a in aliases}
-    got = command_suggestions("/model dee", aliases, model_descriptions=descs)
-    assert [g.insert for g in got] == ["/model deepseek-flash", "/model deepseek-pro"]
+    got = command_suggestions("/models dee", aliases, model_descriptions=descs)
+    assert [g.insert for g in got] == ["/models deepseek-flash", "/models deepseek-pro"]
     assert got[1].description == "model-deepseek-pro"
     got = command_suggestions("/project wea", [], project_names=["calc", "weather-cli"])
     assert [g.label for g in got] == ["weather-cli"]
@@ -74,11 +73,11 @@ async def test_main_prompt_arg_completion_for_model():
         await pilot.pause()
         inp = app.query_one("#input")
         inp.focus()
-        for key in ("/", "m", "o", "d", "e", "l"):
+        for key in ("/", "m", "o", "d", "e", "l", "s"):
             await pilot.press(key)
-        await pilot.press("tab")  # completes /model + space
+        await pilot.press("tab")  # completes /models + space
         await pilot.pause()
-        assert inp.value == "/model "
+        assert inp.value == "/models "
         for key in ("d", "e", "e"):
             await pilot.press(key)
         await pilot.pause()

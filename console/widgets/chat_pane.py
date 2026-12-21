@@ -343,11 +343,3 @@ class ChatPane(VerticalScroll):
             status = "ok" if event.ok else f"failed({event.exit_code})"
             log.write(Text(f"↳ {status}: {tail.strip()}", style="dim"))
         self._scroll_bottom()
-
-    def write_catalog(self, lines: list[str]) -> None:
-        log = self._log()
-        log.write(Text("Available models", style="bold cyan"))
-        for line in lines:
-            log.write(Text(line))
-        log.write("")
-        self._scroll_bottom()
