@@ -84,7 +84,8 @@ async def test_model_picker_two_tone_rows_marker_and_sections():
         current_plain = getattr(current, "plain", str(current))
         assert current_plain.startswith("■")
         styles = {span.style for span in getattr(current, "spans", [])}
-        assert "dim" in styles  # secondary span (model id / region)
+        # clean single-label rows: bold current name, no dim secondary columns
+        assert "bold white" in styles and "dim" not in styles
         other_plain = getattr(by_id["glm-flash"].prompt, "plain", "")
         assert not other_plain.startswith("■")
         assert any(o.disabled for o in ol.options)  # section headers present
