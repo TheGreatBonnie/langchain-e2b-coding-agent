@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from console.models import ConnectionRecord
+from console.permissions import PermissionRule
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +160,11 @@ class SessionStore:
             self._conn.execute(
                 """CREATE TABLE IF NOT EXISTS recent_picks (
                     model_ref TEXT PRIMARY KEY, picked_at REAL)"""
+            )
+            self._conn.execute(
+                """CREATE TABLE IF NOT EXISTS saved_approvals (
+                    project_root TEXT, action TEXT, resource TEXT, created_at REAL,
+                    PRIMARY KEY(project_root, action, resource))"""
             )
             self._conn.commit()
             try:
@@ -347,6 +353,28 @@ class SessionStore:
             "SELECT model_ref FROM recent_picks ORDER BY picked_at DESC LIMIT ?",
             (limit,)).fetchall()
         return [r["model_ref"] for r in rows]
+
+    def save_approval(self, project_root: str, action: str, resource: str) -> None:
+        if self._conn is None:
+            return
+        self._conn.execute(
+            """INSERT INTO saved_approvals (project_root, action, resource, created_at)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(project_root, action, resource)
+               DO UPDATE SET created_at = excluded.created_at""",
+            (str(project_root), action, resource, time.time()),
+        )
+        self._conn.commit()
+
+    def saved_approvals(self, project_root: str) -> list[PermissionRule]:
+        if self._conn is None:
+            return []
+        rows = self._conn.execute(
+            "SELECT action, resource FROM saved_approvals WHERE project_root = ?"
+            " ORDER BY created_at, action, resource",
+            (str(project_root),)).fetchall()
+        return [PermissionRule(r["action"], r["resource"], "allow", source="saved")
+                for r in rows]
 
     def close(self) -> None:
         if self._conn is not None:

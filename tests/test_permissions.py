@@ -79,3 +79,15 @@ def test_tool_call_action_and_proposed_pattern():
     assert proposed_pattern("shell", "git status --short") == "git status *"
     assert proposed_pattern("shell", "pytest -q tests/") == "pytest *"
     assert proposed_pattern("edit", "projects/calc/main.py") == "projects/calc/*"
+
+
+def test_saved_approvals_roundtrip(tmp_path):
+    from console.session_store import SessionStore
+    store = SessionStore(tmp_path / "s.db")
+    store.save_approval("/work/proj", "shell", "git status *")
+    store.save_approval("/work/proj", "shell", "git status *")  # upsert, no dup
+    store.save_approval("/work/other", "shell", "ls *")
+    rules = store.saved_approvals("/work/proj")
+    assert [(r.action, r.resource, r.effect, r.source) for r in rules] == \
+        [("shell", "git status *", "allow", "saved")]
+    store.close()
