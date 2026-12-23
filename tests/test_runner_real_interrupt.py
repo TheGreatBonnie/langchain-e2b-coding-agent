@@ -109,7 +109,7 @@ async def test_real_runner_records_pending_count_and_resumes_all():
 
 
 @pytest.mark.asyncio
-async def test_agent_started_carries_sandbox_id():
+async def test_agent_started_has_no_sandbox_id():
     class FakeSandbox:
         sandbox_id = "sb-123"
 
@@ -118,7 +118,7 @@ async def test_agent_started_carries_sandbox_id():
     runner._task = "t"
     events = [e async for e in runner.stream()]
     started = next(e for e in events if type(e).__name__ == "AgentStarted")
-    assert started.sandbox_id == "sb-123"
+    assert started.sandbox_id is None  # local mode: no sandbox to carry
 
 
 def test_block_list_content_becomes_message():

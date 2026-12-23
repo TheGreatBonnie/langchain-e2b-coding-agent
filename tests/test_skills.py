@@ -48,8 +48,8 @@ def test_fallback_specs_carry_skill_attachments():
 
     _tools, specs = _headless_tools_and_subagents(REPO, _importer=boom)
     by_name = {s["name"]: s for s in specs}
-    assert by_name["tester"]["skills"] == ["/home/user/skills/verification-before-completion"]
-    assert by_name["debugger"]["skills"] == ["/home/user/skills/systematic-debugging"]
+    assert by_name["tester"]["skills"] == [f"{REPO}/skills/verification-before-completion"]
+    assert by_name["debugger"]["skills"] == [f"{REPO}/skills/systematic-debugging"]
 
 
 def test_agents_md_mandates_skills():

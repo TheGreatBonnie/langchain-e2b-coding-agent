@@ -39,7 +39,7 @@ SEEDED_STORE = _live_nebius_store()
 def test_registry_covers_user_commands_with_descriptions():
     names = {c.name for c in COMMANDS}
     assert {"help", "models", "project", "sessions", "new",
-            "cancel", "connect", "diff", "quit"} <= names
+            "cancel", "provider", "diff", "quit"} <= names
     assert all(c.description.strip() for c in COMMANDS)
 
 
