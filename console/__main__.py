@@ -23,6 +23,23 @@ def _demo_factory(task: str):
     ])
 
 
+def _localize_skill_paths(specs, base):
+    """Rewrite sandbox-home skill paths (/home/user/skills/…) to the repo-local
+    skills/ tree so subagent skills resolve on the host."""
+    prefix = "/home/user/skills/"
+    local = str(Path(base) / "skills")
+    for spec in specs or []:
+        if not isinstance(spec, dict):
+            continue
+        skills = spec.get("skills")
+        if not skills:
+            continue
+        spec["skills"] = [
+            f"{local}/{s[len(prefix):]}" if isinstance(s, str) and s.startswith(prefix) else s
+            for s in skills
+        ]
+
+
 def _fallback_subagent_specs(config_path: Path) -> list[dict]:
     """Parse subagents.yaml console-side when coding_agent can't be imported.
 
@@ -65,6 +82,7 @@ def _fallback_subagent_specs(config_path: Path) -> list[dict]:
             if "model" in spec:
                 entry["model"] = spec["model"]
             specs.append(entry)
+        _localize_skill_paths(specs, config_path.resolve().parent)
         return specs
     except Exception:  # noqa: BLE001 - fallback must never be fatal
         return []
@@ -77,6 +95,7 @@ def _headless_tools_and_subagents(base, _importer=None, importer=None, import_mo
         ca = importer("coding_agent")
         tools = [ca.web_search]
         subagents = ca.load_subagents(Path(base) / "subagents.yaml")
+        _localize_skill_paths(subagents, base)
         return tools, subagents
     except Exception as exc:  # noqa: BLE001 - degrade gracefully without OpenRouter etc.
         logging.warning("coding_agent headless helpers unavailable, continuing without them: %s", exc)
