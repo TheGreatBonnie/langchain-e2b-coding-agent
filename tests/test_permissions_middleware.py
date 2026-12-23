@@ -47,8 +47,13 @@ async def test_allow_and_ask_pass_through_to_handler():
 
 
 @pytest.mark.asyncio
-async def test_external_directory_deny_blocks_read():
-    mw = _mw(PermissionRule("read", "*", "allow"),
-             PermissionRule("external_directory", "/etc/*", "deny"))
-    out = await mw.awrap_tool_call(_req("read_file", {"file_path": "/etc/passwd"}), _handler)
+async def test_external_directory_deny_blocks_read(tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    outside = tmp_path / "secret.txt"
+    mw = PermissionMiddleware(
+        PermissionRules([PermissionRule("read", "*", "allow"),
+                        PermissionRule("external_directory", f"{tmp_path}/*", "deny")]),
+        root)
+    out = await mw.awrap_tool_call(_req("read_file", {"file_path": str(outside)}), _handler)
     assert "denied by rule" in out.content and "external_directory" in out.content
