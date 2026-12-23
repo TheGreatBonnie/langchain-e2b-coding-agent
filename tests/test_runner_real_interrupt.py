@@ -34,8 +34,11 @@ def _runner_with_graph(graph):
     return runner
 
 
-def test_gated_tools_are_the_three_risky_ones():
-    assert GATED_TOOLS == {"execute": True, "write_file": True, "edit_file": True}
+def test_gated_tools_are_the_risky_ones_plus_reads():
+    # Superset for rule-driven enforcement: risky writers + reads interrupt
+    # so the runner can auto-resume allow / auto-reject deny without UI.
+    assert GATED_TOOLS == {"execute": True, "write_file": True,
+                           "edit_file": True, "read_file": True}
 
 
 def test_snapshot_normalizes_messages_plan_and_tool_calls():

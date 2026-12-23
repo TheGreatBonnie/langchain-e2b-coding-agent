@@ -4,6 +4,7 @@ import inspect
 import re
 import time
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import AsyncIterator, Protocol
 
 from langgraph.checkpoint.memory import InMemorySaver
@@ -16,6 +17,7 @@ from console.events import (
     DiffProduced, Message, MessageDelta, PlanUpdated, ToolCallResult, ToolCallStarted,
 )
 from console.models import ModelSpec
+from console.permissions import PermissionRules, external_dir_for, tool_call_action
 from console.render import preview, summarize_args
 
 
@@ -23,6 +25,7 @@ from console.render import preview, summarize_args
 class ApprovalDecision:
     approve: bool
     reason: str = ""
+    always: bool = False
 
 
 class SessionRunner(Protocol):
@@ -54,7 +57,7 @@ class ScriptedRunner:
         self.cancelled = True
 
 
-GATED_TOOLS = {"execute": True, "write_file": True, "edit_file": True}
+GATED_TOOLS = {"execute": True, "write_file": True, "edit_file": True, "read_file": True}
 
 
 def _resume_command(approve: bool, reason: str, count: int = 1) -> Command:
@@ -229,7 +232,8 @@ class RealRunner(SessionRunner):
 
     def __init__(self, model, sandbox, backend, *, memory=None, skills=None,
                  tools=None, subagents=None, session_id: str = "session", build_graph: bool = True,
-                 checkpointer=None):
+                 checkpointer=None, permissions: PermissionRules | None = None,
+                 root: Path | None = None):
         from deepagents import create_deep_agent
         self._sandbox = sandbox
         self._session_id = session_id
@@ -239,6 +243,12 @@ class RealRunner(SessionRunner):
         self._config = {"configurable": {"thread_id": session_id}}
         self._seen: set[str] = set()
         self._pending_count = 1
+        self._permission_rules = permissions
+        self._root = Path(root) if root is not None else Path.cwd()
+        self._perm_mw = None
+        self._auto_decisions: dict[int, dict] = {}
+        self._auto_resume: list[dict] | None = None
+        self._last_ask_actions: list[dict] = []
         self._tool_names: dict[str, str] = {}
         self._tool_paths: dict[str, str] = {}
         self._tool_error_count = 0
@@ -254,11 +264,55 @@ class RealRunner(SessionRunner):
         self.backend = DiffTrackingBackend(backend, self._handle_diff)
         self._graph = None
         if build_graph:
+            middleware = []
+            if permissions is not None:
+                from console.middleware import PermissionMiddleware
+                self._perm_mw = PermissionMiddleware(permissions, self._root)
+                middleware = [self._perm_mw]
             self._graph = create_deep_agent(
                 model=model, memory=memory, skills=skills, tools=tools or [],
                 subagents=subagents or [], backend=self.backend,
                 interrupt_on=GATED_TOOLS, checkpointer=self._checkpointer,
+                middleware=middleware,
             )
+
+    def set_permissions(self, rules: PermissionRules) -> None:
+        self._permission_rules = rules
+        if self._perm_mw is not None:
+            self._perm_mw.rules = rules
+
+    def _partition_actions(self, actions):
+        """Split interrupt actions into (ask-subset, {index: auto-decision})."""
+        if self._permission_rules is None:
+            return list(actions), {}
+        rules = self._permission_rules
+        ask: list[dict] = []
+        auto: dict[int, dict] = {}
+        for idx, raw in enumerate(actions):
+            name = str(_field(raw, "name", "") or "")
+            args = _field(raw, "args", {}) or {}
+            action, resource = tool_call_action(name, args, self._root)
+            effect = None
+            pattern = resource
+            if action in ("read", "edit"):
+                ext = external_dir_for(resource, self._root)
+                if ext is not None and rules.decide("external_directory", ext) == "deny":
+                    auto[idx] = {"type": "reject",
+                                 "message": f"Permission denied by rule: external_directory {ext}"}
+                    continue
+            if action == "shell":
+                effect, offender = rules.decide_shell(resource)
+                pattern = offender or resource
+            else:
+                effect = rules.decide(action, resource)
+            if effect == "deny":
+                auto[idx] = {"type": "reject",
+                             "message": f"Permission denied by rule: {action} {pattern}"}
+            elif effect == "allow":
+                auto[idx] = {"type": "approve"}
+            else:
+                ask.append(raw)
+        return ask, auto
 
     def _handle_diff(self, event: DiffProduced) -> None:
         self._diff_queue.append(event)
@@ -339,6 +393,24 @@ class RealRunner(SessionRunner):
                     self._last_tool_error = f"{e.name or 'tool'}: {detail}"
             if isinstance(e, ApprovalRequested):
                 self._pending_count = max(1, len(e.actions))
+                ask_actions, auto = self._partition_actions(e.actions)
+                self._auto_decisions = auto
+                self._last_ask_actions = list(ask_actions)
+                if self._permission_rules is not None and not ask_actions:
+                    self._auto_resume = [auto[i] for i in sorted(auto)]
+                    continue
+                if ask_actions and len(ask_actions) != len(e.actions):
+                    e = replace(e, actions=ask_actions)
+            yield e
+
+    async def _maybe_auto_resume(self) -> AsyncIterator[AgentEvent]:
+        """If every interrupted action was rule-decided, resume immediately
+        with the auto decisions (no approval UI)."""
+        decisions = self._auto_resume
+        if not decisions:
+            return
+        self._auto_resume = None
+        async for e in self._pump(Command(resume={"decisions": decisions})):
             yield e
 
     async def _pump(self, graph_input) -> AsyncIterator[AgentEvent]:
@@ -413,13 +485,17 @@ class RealRunner(SessionRunner):
                 async for e in self._emit_all(upd_events):
                     yield e
                 if interrupts:
+                    async for e in self._maybe_auto_resume():
+                        yield e
                     return
                 continue
             evts = _snapshot_to_events(payload, self._seen, self._tool_names, self._tool_paths, usage=self._usage)
             interrupted = any(isinstance(e, ApprovalRequested) for e in evts)
             async for e in self._emit_all(evts):
                 yield e
-            if interrupted:
+            if interrupted or self._auto_resume:
+                async for e in self._maybe_auto_resume():
+                    yield e
                 return
         if not self._cancelled:
             yield AgentFinished(
@@ -493,9 +569,23 @@ class RealRunner(SessionRunner):
         try:
             for d in self._drain_diffs():
                 yield d
-            async for e in self._pump(_resume_command(
+            if self._auto_decisions:
+                decisions = []
+                for i in range(max(1, self._pending_count)):
+                    if i in self._auto_decisions:
+                        decisions.append(self._auto_decisions[i])
+                    elif decision.approve:
+                        decisions.append({"type": "approve"})
+                    else:
+                        decisions.append({"type": "reject", "message": decision.reason
+                                          or "User rejected this action. Do not retry it unless asked."})
+                self._auto_decisions = {}
+                command = Command(resume={"decisions": decisions})
+            else:
+                command = _resume_command(
                     decision.approve, decision.reason,
-                    count=getattr(self, "_pending_count", 1) or 1)):
+                    count=getattr(self, "_pending_count", 1) or 1)
+            async for e in self._pump(command):
                 yield e
         except Exception as exc:  # noqa: BLE001
             yield AgentError(message=str(exc), kind=_error_kind(exc), stage="resume")
