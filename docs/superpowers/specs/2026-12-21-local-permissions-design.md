@@ -1,7 +1,7 @@
 # Local Permissions-Based Console (no sandbox) — Design
 
 - **Date:** 2026-12-21
-- **Status:** Approved by user 2026-12-21 (brainstorming + grilling); spec pending user review before implementation planning.
+- **Status:** Approved by user 2026-12-21 (brainstorming + grilling); implementation plan follows in `docs/superpowers/plans/2026-12-21-local-permissions.md`.
 - **Scope:** Convert the operator console from an E2B-sandboxed agent to a host-executing, permissions-based agent modeled on OpenCode: ordered allow/ask/deny rules, an approval card for `ask`, saved approvals, and an external-directory boundary. Sandbox lifecycle is removed from the console.
 
 ## 1. Context
