@@ -165,3 +165,14 @@ async def test_enter_in_reason_input_denies_with_reason():
         assert isinstance(app.result, ApprovalResult)
         assert app.result.approve is False
         assert app.result.reason == "use pytest instead"
+
+
+@pytest.mark.asyncio
+async def test_approval_card_always_key_returns_always_result():
+    req = ApprovalRequested(
+        "i1", [{"name": "execute", "args": {"command": "git status --short"}}], [])
+    app = _harness(req)
+    async with app.run_test() as pilot:
+        await pilot.press("A")
+        await pilot.pause()
+        assert app.result is not None and app.result.approve and app.result.always

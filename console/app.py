@@ -25,6 +25,7 @@ from console.models import (
     DEFAULT_ALIAS, PROVIDERS, ModelSelection, ProjectSelection, UnknownModelError, discover,
     region_of, resolve,
 )
+from console.permissions import load_rules, proposed_pattern, tool_call_action
 from console.preflight import Check, check_env, check_models, missing
 from console.runner import SessionRunner
 from console.widgets.approval import ApprovalScreen
@@ -181,6 +182,7 @@ class OperatorConsole(App):
                  project_names: list[str] | None = None,
                  sync_back: Callable[[], list[str]] | None = None,
                  session_store=None, session_holder: dict | None = None,
+                 work_root=None,
                  initial_session_title: str | None = None):
         super().__init__()
         import os
@@ -197,6 +199,7 @@ class OperatorConsole(App):
         self.missing: list[str] = []
         self.env = dict(os.environ) if env is None else dict(env)
         self.session_store = session_store
+        self.work_root = Path(work_root) if work_root is not None else Path.cwd()
         self._connections: list = []
         self._discovered: dict = {}
         self._load_provider_data()
@@ -463,12 +466,37 @@ class OperatorConsole(App):
             self._stop_status_timer()
             self._run_started_at = None
 
+    def _save_always(self, request) -> None:
+        """Persist Allow-always patterns for the approved actions and reload
+        the live rules into the current runner."""
+        store = getattr(self, "session_store", None)
+        if store is None:
+            return
+        try:
+            root = str(self.work_root)
+            for raw in getattr(request, "actions", []) or []:
+                if isinstance(raw, dict):
+                    name, args = str(raw.get("name", "") or ""), raw.get("args", {}) or {}
+                else:
+                    name, args = str(getattr(raw, "name", "") or ""), getattr(raw, "args", {}) or {}
+                action, resource = tool_call_action(name, args, self.work_root)
+                store.save_approval(root, action, proposed_pattern(action, resource))
+            from console.session_store import state_dir
+            rules = load_rules(self.work_root, state_dir(), store.saved_approvals(root))
+            self.controller.set_permissions(rules)
+            self.notify("Saved approval rule")
+        except Exception:  # noqa: BLE001 - approvals must never break the run
+            logger.warning("saving approval rule failed", exc_info=True)
+
     async def _pump_stream(self, stream) -> None:
         async for event in stream:
             self._post(event)
             if isinstance(event, ApprovalRequested):
                 result = await self.push_screen_wait(ApprovalScreen(event))
-                await self._pump_stream(self.controller.approve(result.approve, result.reason))
+                if getattr(result, "always", False) and result.approve:
+                    self._save_always(event)
+                await self._pump_stream(self.controller.approve(
+                    result.approve, result.reason, getattr(result, "always", False)))
 
     @work(exclusive=True)
     async def _pump(self, coro_factory) -> None:

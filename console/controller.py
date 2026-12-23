@@ -128,19 +128,24 @@ class AgentController:
             self._apply(error)
             yield error
 
-    async def approve(self, approved: bool, reason: str = "") -> AsyncIterator[AgentEvent]:
+    async def approve(self, approved: bool, reason: str = "", always: bool = False) -> AsyncIterator[AgentEvent]:
         if self.status != AgentStatus.AWAITING_APPROVAL or self._runner is None:
             yield AgentError(message="no pending approval")
             return
         self.status = AgentStatus.RUNNING
         try:
-            async for event in self._runner.resume(ApprovalDecision(approve=approved, reason=reason)):
+            async for event in self._runner.resume(ApprovalDecision(approve=approved, reason=reason, always=always)):
                 self._apply(event)
                 yield event
         except Exception as exc:  # noqa: BLE001
             error = _to_agent_error(exc)
             self._apply(error)
             yield error
+
+    def set_permissions(self, rules) -> None:
+        setter = getattr(getattr(self, "_runner", None), "set_permissions", None)
+        if callable(setter):
+            setter(rules)
 
     def _build_brief(self, instruction: str) -> str:
         progress = "; ".join(self.instruction_history) or "(none)"

@@ -72,3 +72,25 @@ async def test_connect_refreshes_preflight_so_submit_is_not_blocked(tmp_path):
         assert app.missing_checks == []
         assert app.models
     store.close()
+
+
+@pytest.mark.asyncio
+async def test_always_saves_rule_and_reloads_runner_permissions(tmp_path):
+    from console.events import ApprovalRequested
+    store = SessionStore(tmp_path / "s.db")
+    captured = {}
+
+    class FakeRunner:
+        def set_permissions(self, rules):
+            captured["rules"] = rules
+
+    app = OperatorConsole(lambda t: ScriptedRunner([]), env={},
+                          session_store=store, work_root=tmp_path)
+    app.controller._runner = FakeRunner()
+    req = ApprovalRequested(
+        "i1", [{"name": "execute", "args": {"command": "git status --short"}}], [])
+    app._save_always(req)
+    saved = store.saved_approvals(str(tmp_path))
+    assert [(r.action, r.resource) for r in saved] == [("shell", "git status *")]
+    assert captured["rules"].decide("shell", "git status --short") == "allow"
+    store.close()

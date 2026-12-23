@@ -54,13 +54,15 @@ def risk_flags(name: str, args: dict) -> list[str]:
 class ApprovalResult:
     approve: bool
     reason: str = ""
+    always: bool = False
 
 
 class ApprovalScreen(ModalScreen[ApprovalResult]):
     # Focus the button, not the reason Input: otherwise the Input consumes
     # "a"/"d" as text and the screen bindings never fire.
     AUTO_FOCUS = "#approve"
-    BINDINGS = [("a", "approve", "Approve"), ("d", "deny", "Deny"), ("escape", "deny", "Deny"),
+    BINDINGS = [("a", "approve", "Approve"), ("A", "always", "Allow always"),
+                ("d", "deny", "Deny"), ("escape", "deny", "Deny"),
                 ("down", "scroll_preview(3)", "Scroll preview down"),
                 ("up", "scroll_preview(-3)", "Scroll preview up"),
                 ("pagedown", "scroll_preview(10)", "Page preview down"),
@@ -115,9 +117,10 @@ class ApprovalScreen(ModalScreen[ApprovalResult]):
             with Horizontal(id="decision-bar"):
                 yield Input(placeholder="deny reason (optional)", id="reason")
                 yield Button("Deny (d)", id="deny")
+                yield Button("Allow always (A)", id="always")
                 yield Button(approve_label, id="approve")
             with Horizontal(classes="modal-footer"):
-                yield Static("a approve · d / esc deny · ↓↑ scroll preview · e expand",
+                yield Static("a approve · A allow always · d / esc deny · ↓↑ scroll preview · e expand",
                              classes="hints")
 
     def on_mount(self) -> None:
@@ -141,6 +144,9 @@ class ApprovalScreen(ModalScreen[ApprovalResult]):
     def action_approve(self) -> None:
         self.dismiss(ApprovalResult(approve=True))
 
+    def action_always(self) -> None:
+        self.dismiss(ApprovalResult(approve=True, always=True))
+
     def action_deny(self) -> None:
         reason = self.query_one("#reason", Input).value.strip()
         self.dismiss(ApprovalResult(approve=False, reason=reason))
@@ -150,4 +156,9 @@ class ApprovalScreen(ModalScreen[ApprovalResult]):
             self.action_deny()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        self.action_approve() if event.button.id == "approve" else self.action_deny()
+        if event.button.id == "approve":
+            self.action_approve()
+        elif event.button.id == "always":
+            self.action_always()
+        else:
+            self.action_deny()
