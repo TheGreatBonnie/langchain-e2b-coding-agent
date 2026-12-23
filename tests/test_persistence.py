@@ -62,70 +62,6 @@ async def test_steer_reuses_runner_via_continue_with():
     assert len(runner.continued) == 1 and "change direction" in runner.continued[0]
 
 
-def _fake_e2b_modules(monkeypatch, connect_error=None):
-    import sys, types
-    record = {"connect": [], "create": 0, "pause": 0, "kill": 0, "uploads": []}
-    class FakeCommands:
-        @staticmethod
-        def run(_cmd): return None
-    class FakeSandbox:
-        sandbox_id = "sb-fake"
-        commands = FakeCommands
-        @staticmethod
-        def create(timeout=None):
-            record["create"] += 1
-            return FakeSandbox()
-        @staticmethod
-        def connect(sandbox_id, timeout=None):
-            record["connect"].append(sandbox_id)
-            if connect_error: raise RuntimeError(connect_error)
-            return FakeSandbox()
-        def pause(self, keep_memory=True): record["pause"] += 1
-        def kill(self): record["kill"] += 1
-    class FakeBackend:
-        def __init__(self, sandbox=None, workdir=None): pass
-        def upload_files(self, files): record["uploads"].extend(files); return []
-    fake_e2b = types.ModuleType("e2b"); fake_e2b.Sandbox = FakeSandbox
-    pkg = types.ModuleType("langchain_e2b"); pkg.E2BSandbox = FakeBackend
-    monkeypatch.setitem(sys.modules, "e2b", fake_e2b)
-    monkeypatch.setitem(sys.modules, "langchain_e2b", pkg)
-    return record
-
-
-def test_lease_resume_connects_and_skips_uploads(monkeypatch):
-    from console.__main__ import _SandboxLease, _default_sandbox_creator
-    from console.models import ProjectSelection
-    rec = _fake_e2b_modules(monkeypatch)
-    lease = _SandboxLease(creator=lambda: _default_sandbox_creator(
-        project_selection=ProjectSelection(name="calc"), resume_sandbox_id="sb-old"))
-    lease.get_or_create()
-    assert rec["connect"] == ["sb-old"] and rec["create"] == 0
-    assert rec["uploads"] == []
-
-
-def test_lease_resume_connect_failure_falls_back_to_fresh(monkeypatch):
-    from console.__main__ import _SandboxLease, _default_sandbox_creator
-    from console.models import ProjectSelection
-    rec = _fake_e2b_modules(monkeypatch, connect_error="gone")
-    lease = _SandboxLease(creator=lambda: _default_sandbox_creator(
-        project_selection=ProjectSelection(name="calc"),
-        resume_sandbox_id=lease.resume_sandbox_id))
-    lease.resume_sandbox_id = "sb-old"
-    lease.get_or_create()
-    assert rec["connect"] == ["sb-old"]
-    assert rec["create"] == 1
-    assert lease.last_resume_warning
-
-
-def test_pause_and_close_pauses_not_kills(monkeypatch):
-    from console.__main__ import _SandboxLease, _default_sandbox_creator
-    rec = _fake_e2b_modules(monkeypatch)
-    lease = _SandboxLease(creator=lambda: _default_sandbox_creator())
-    lease.get_or_create()
-    lease.pause_and_close()
-    assert rec["pause"] == 1 and rec["kill"] == 0
-
-
 @pytest.mark.asyncio
 async def test_sessions_palette_resumes_selected_thread(tmp_path):
     from console.app import OperatorConsole
@@ -149,7 +85,7 @@ async def test_sessions_palette_resumes_selected_thread(tmp_path):
         await pilot.press("enter"); await pilot.pause()
         await pilot.press("enter"); await pilot.pause(); await pilot.pause()
         assert holder["thread_id"] == "thread-old"
-        assert holder["sandbox_id"] == "sb-old"
+        assert holder.get("sandbox_id") is None  # local mode never writes a sandbox id
     store.close()
 
 
@@ -178,7 +114,7 @@ async def test_new_resets_thread_and_finish_writes_tokens(tmp_path):
         await pilot.press("enter")
         for _ in range(4): await pilot.pause()
         row = store.get("thread-a")
-        assert row["sandbox_id"] == "sb-9"
+        assert row["sandbox_id"] is None  # local mode: no sandbox id recorded
         assert (row["input_tokens"], row["output_tokens"]) == (120, 30)
         app.query_one("#input").value = "/new"
         await pilot.press("enter"); await pilot.pause()
@@ -217,10 +153,11 @@ def test_real_runner_uses_holder_thread_and_saver(monkeypatch, tmp_path):
     store.save_connection(ConnectionRecord(
         "nebius", "Nebius Token Factory", "builtin", "https://x/v1", "k"))
     store.replace_discovered("nebius", {"deepseek-pro": "https://x/v1"})
-    _real_runner("t", "nebius/deepseek-pro", lease=FakeLease(), holder=holder,
+    _real_runner("t", "nebius/deepseek-pro", root=tmp_path, holder=holder,
                  saver="SAVER", store=store)
     assert captured["session_id"] == "thread-xyz"
     assert captured["checkpointer"] == "SAVER"
+    assert "permissions" in captured
 
 
 def test_continue_flag_resumes_latest_session(monkeypatch, tmp_path):
@@ -245,7 +182,7 @@ def test_continue_flag_resumes_latest_session(monkeypatch, tmp_path):
     assert captured["start_home"] is False
     assert captured["initial_session_title"] == "build wordfreq"
     assert captured["session_holder"]["thread_id"] == "thread-latest"
-    assert captured["session_holder"]["sandbox_id"] == "sb-paused"
+    assert captured["session_holder"].get("sandbox_id") is None  # local mode: no sandbox resume
 
 
 @pytest.mark.asyncio
@@ -277,7 +214,7 @@ async def test_home_sessions_pick_resumes_without_crash(tmp_path):
         for _ in range(5):
             await pilot.pause()
         assert holder["thread_id"] == "thread-old"
-        assert holder["sandbox_id"] == "sb-old"
+        assert holder.get("sandbox_id") is None  # local mode never writes a sandbox id
         assert isinstance(app.screen, ConsoleScreen)
         assert "Resumed session: build wordfreq" in history_text(app)
     store.close()

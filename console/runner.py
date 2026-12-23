@@ -228,7 +228,7 @@ def _snapshot_to_events(snapshot: dict, seen_ids: set[str],
 
 
 class RealRunner(SessionRunner):
-    """Bridges create_deep_agent + E2B to the AgentEvent stream."""
+    """Bridges create_deep_agent + host backend to the AgentEvent stream."""
 
     def __init__(self, model, sandbox, backend, *, memory=None, skills=None,
                  tools=None, subagents=None, session_id: str = "session", build_graph: bool = True,
@@ -543,7 +543,7 @@ class RealRunner(SessionRunner):
 
     async def _run_turn(self, graph_input) -> AsyncIterator[AgentEvent]:
         yield AgentStarted(session_id=self._session_id, task=self._task, model=str(self._model_name),
-                           sandbox_id=getattr(self._sandbox, "sandbox_id", None))
+                           sandbox_id=None)
         try:
             async for e in self._pump(graph_input):
                 yield e

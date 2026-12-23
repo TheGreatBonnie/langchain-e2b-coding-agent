@@ -89,80 +89,6 @@ async def test_project_locked_after_sandbox_created():
         assert holder.name == "calc"
 
 
-def test_creator_uploads_only_selected_project(monkeypatch):
-    """_default_sandbox_creator uploads config + only projects/<selected>/."""
-    import sys
-    import types
-
-    import console.__main__ as entry
-
-    uploaded = []
-
-    class FakeSandbox:
-        sandbox_id = "sb-fake"
-        class commands:
-            @staticmethod
-            def run(_cmd): return None
-        @staticmethod
-        def create(timeout=None): return FakeSandbox()
-
-    class FakeBackend:
-        def __init__(self, sandbox=None, workdir=None): pass
-        def upload_files(self, files): uploaded.extend(files); return []
-
-    fake_e2b = types.ModuleType("e2b")
-    fake_e2b.Sandbox = FakeSandbox
-    fake_pkg = types.ModuleType("langchain_e2b")
-    fake_pkg.E2BSandbox = FakeBackend
-    monkeypatch.setitem(sys.modules, "e2b", fake_e2b)
-    monkeypatch.setitem(sys.modules, "langchain_e2b", fake_pkg)
-
-    holder = ProjectSelection(name="calc")
-    entry._default_sandbox_creator(project_selection=holder)
-
-    project_uploads = [p for p, _ in uploaded if p.startswith("/home/user/projects/")]
-    assert project_uploads and all(p.startswith("/home/user/projects/calc/") for p in project_uploads)
-    assert holder.locked is True
-
-
-def test_creator_with_no_selection_creates_empty_projects_dir(monkeypatch):
-    """No selection: config uploads, projects/ created empty (scratch start)."""
-    import sys
-    import types
-
-    import console.__main__ as entry
-
-    uploaded = []
-    commands = []
-
-    class FakeSandbox:
-        sandbox_id = "sb-fake"
-        class commands:
-            @staticmethod
-            def run(cmd): commands.append(cmd); return None
-        @staticmethod
-        def create(timeout=None): return FakeSandbox()
-
-    class FakeBackend:
-        def __init__(self, sandbox=None, workdir=None): pass
-        def upload_files(self, files): uploaded.extend(files); return []
-
-    fake_e2b = types.ModuleType("e2b")
-    fake_e2b.Sandbox = FakeSandbox
-    fake_pkg = types.ModuleType("langchain_e2b")
-    fake_pkg.E2BSandbox = FakeBackend
-    monkeypatch.setitem(sys.modules, "e2b", fake_e2b)
-    monkeypatch.setitem(sys.modules, "langchain_e2b", fake_pkg)
-
-    holder = ProjectSelection()  # no name selected
-    entry._default_sandbox_creator(project_selection=holder)
-
-    assert not [p for p, _ in uploaded if p.startswith("/home/user/projects/")]
-    assert any(p == "/home/user/.coding-agent-upload.tar.gz" for p, _ in uploaded)
-    assert any("mkdir -p /home/user/projects" in c for c in commands)
-    assert holder.locked is True
-
-
 def test_main_rejects_unknown_project(monkeypatch):
     import sys
     import console.__main__ as entry
@@ -173,44 +99,11 @@ def test_main_rejects_unknown_project(monkeypatch):
     assert exc.value.code == 2
 
 
-def _fake_e2b_modules(monkeypatch):
-    import sys
-    import types
-
-    class FakeSandbox:
-        sandbox_id = "sb-fake"
-        class commands:
-            @staticmethod
-            def run(_cmd): return None
-        @staticmethod
-        def create(timeout=None): return FakeSandbox()
-
-    class FakeBackend:
-        def __init__(self, sandbox=None, workdir=None): pass
-        def upload_files(self, files): return []
-
-    fake_e2b = types.ModuleType("e2b")
-    fake_e2b.Sandbox = FakeSandbox
-    fake_pkg = types.ModuleType("langchain_e2b")
-    fake_pkg.E2BSandbox = FakeBackend
-    monkeypatch.setitem(sys.modules, "e2b", fake_e2b)
-    monkeypatch.setitem(sys.modules, "langchain_e2b", fake_pkg)
+def test_work_root_defaults_to_cwd(tmp_path):
+    from console.__main__ import _work_root
+    assert _work_root(None, tmp_path / "repo", cwd=tmp_path) == tmp_path
 
 
-def test_creator_progress_only_for_selected_project(monkeypatch):
-    """Progress lines emit only when a project is selected (project execution)."""
-    import console.__main__ as entry
-    from console.progress import reset_progress_callback, set_progress_callback
-
-    _fake_e2b_modules(monkeypatch)
-    seen: list[str] = []
-    token = set_progress_callback(seen.append)
-    try:
-        entry._default_sandbox_creator(project_selection=ProjectSelection(name="calc"))
-        assert "Creating sandbox…" in seen
-        assert any("calc" in m for m in seen)
-        seen.clear()
-        entry._default_sandbox_creator(project_selection=ProjectSelection())
-        assert seen == []
-    finally:
-        reset_progress_callback(token)
+def test_work_root_project_subtree(tmp_path):
+    from console.__main__ import _work_root
+    assert _work_root("calc", tmp_path, cwd=tmp_path / "elsewhere") ==         tmp_path / "projects" / "calc"

@@ -37,7 +37,6 @@ COMMANDS: tuple[CommandInfo, ...] = (
     CommandInfo("sessions", "Resume a saved session"),
     CommandInfo("new", "Start a new session"),
     CommandInfo("cancel", "Cancel the current run"),
-    CommandInfo("connect", "Show sandbox connection status"),
     CommandInfo("diff", "About inline diffs in the chat"),
     CommandInfo("demo", "Demo mode information"),
     CommandInfo("quit", "Quit the console"),

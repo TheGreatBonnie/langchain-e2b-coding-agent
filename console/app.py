@@ -26,7 +26,7 @@ from console.models import (
     region_of, resolve,
 )
 from console.permissions import load_rules, proposed_pattern, tool_call_action
-from console.preflight import Check, check_env, check_models, missing
+from console.preflight import Check, check_models, missing
 from console.runner import SessionRunner
 from console.widgets.approval import ApprovalScreen
 from console.widgets.command_suggest import CommandSuggest
@@ -169,7 +169,7 @@ class OperatorConsole(App):
     AUTO_FOCUS = "#input"
     CSS_PATH = ["console.tcss", "theme.tcss"]
     BINDINGS = [("ctrl+enter", "submit_task", "Run"), ("ctrl+c", "cancel_run", "Cancel"),
-                ("ctrl+g", "connect", "Connect"), ("f1", "toggle_help", "Help"),
+                ("f1", "toggle_help", "Help"),
                 ("ctrl+q", "quit", "Quit")]
 
     def __init__(self, runner_factory: Callable[[str], SessionRunner], *,
@@ -180,7 +180,6 @@ class OperatorConsole(App):
                  initial_task_explicit: bool | None = None,
                  project_selection: ProjectSelection | None = None,
                  project_names: list[str] | None = None,
-                 sync_back: Callable[[], list[str]] | None = None,
                  session_store=None, session_holder: dict | None = None,
                  work_root=None,
                  initial_session_title: str | None = None):
@@ -211,13 +210,10 @@ class OperatorConsole(App):
         if self.models and self.selection.alias not in self.models:
             self.selection.set(self._preferred_ref())
         self.controller = AgentController(runner_factory)
-        self.sandbox_id: str | None = (session_holder or {}).get("sandbox_id")
-        self.connected = False
         self.project_selection = project_selection or ProjectSelection()
         if project_names is None:
             project_names = self._discover_project_names()
         self.project_names = list(project_names)
-        self.sync_back = sync_back
         self.session_store = session_store
         self.session_holder = session_holder if session_holder is not None else {
             "thread_id": "session", "sandbox_id": None}
@@ -309,7 +305,7 @@ class OperatorConsole(App):
         if _tid not in self._open_threads:
             self._open_threads.append(_tid)
         q = (screen or self).query_one
-        q(StatusBar).update_status(AgentStatus.IDLE, self.current_alias, self.sandbox_id, 0, 0,
+        q(StatusBar).update_status(AgentStatus.IDLE, self.current_alias, self._root_label(), 0, 0,
                                    session_tokens=self._session_tokens)
         try:
             q("#prompt-model", Static).update(f"console · {self.current_alias}")
@@ -381,7 +377,6 @@ class OperatorConsole(App):
             self._refresh_status()
             self._stop_status_timer()
             self._run_started_at = None
-            self._maybe_sync_back()
             return
         self.controller._apply(event)
         chat = self.query_one(ChatPane)
@@ -402,14 +397,9 @@ class OperatorConsole(App):
         elif isinstance(event, AgentStarted):
             chat.clear_welcome()
             chat.set_activity("Thinking…")
-            if event.sandbox_id:
-                self.sandbox_id = event.sandbox_id
-                if self.session_holder is not None:
-                    self.session_holder["sandbox_id"] = event.sandbox_id
             self._store_to_thread(
                 "create_or_update", model_alias=self.current_alias,
-                project_name=self.project_selection.name,
-                sandbox_id=event.sandbox_id or self.sandbox_id)
+                project_name=self.project_selection.name)
         elif isinstance(event, PlanUpdated):
             self.query_one(PlanPane).render_todos(event.todos)
             key = repr(event.todos)
@@ -452,19 +442,23 @@ class OperatorConsole(App):
                                             + int(row.get("output_tokens") or 0))
                 except Exception:  # noqa: BLE001
                     pass
-            self._maybe_sync_back()
         elif isinstance(event, DiffProduced):
             chat.add_diff_block(event)
             self._diff_shown.add(event.path)
         done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
         self.query_one(StatusBar).update_status(
-            self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos),
+            self.controller.status, self.current_alias, self._root_label(), done, len(self.controller.todos),
             elapsed_s=(time.monotonic() - self._run_started_at) if self._run_started_at else None,
             error_count=self.controller.tool_error_count,
             session_tokens=self._session_tokens)
         if isinstance(event, AgentFinished):
             self._stop_status_timer()
             self._run_started_at = None
+
+    def _root_label(self) -> str:
+        text = str(self.work_root)
+        home = str(Path.home())
+        return "~" + text[len(home):] if text.startswith(home) else text
 
     def _save_always(self, request) -> None:
         """Persist Allow-always patterns for the approved actions and reload
@@ -598,8 +592,6 @@ class OperatorConsole(App):
                 self._pump(lambda: self.controller.steer(cmd.arg))
         elif cmd.kind == "cancel":
             self.action_cancel_run()
-        elif cmd.kind == "connect":
-            self.action_connect()
         elif cmd.kind == "provider":
             self._open_provider()
         elif cmd.kind == "models":
@@ -722,10 +714,7 @@ class OperatorConsole(App):
                 return
         if self.session_holder is not None:
             self.session_holder["thread_id"] = thread_id
-            self.session_holder["sandbox_id"] = row.get("sandbox_id") if row else self.session_holder.get("sandbox_id")
         self.controller.invalidate_runner()
-        if row is not None:
-            self.sandbox_id = row.get("sandbox_id")
         self._diff_shown.clear()
         self._last_plan_key = None
         if thread_id not in self._open_threads:
@@ -865,26 +854,6 @@ class OperatorConsole(App):
     def action_cancel_run(self) -> None:
         self._do_cancel()
 
-    def _maybe_sync_back(self) -> None:
-        """Copy sandbox project files back to host projects/ (off-loop)."""
-        if self.sync_back is not None:
-            self._sync_worker()
-
-    @work(exclusive=False)
-    async def _sync_worker(self) -> None:
-        try:
-            paths = await asyncio.to_thread(self.sync_back)
-        except Exception as exc:  # noqa: BLE001 - surfacing, never fatal to the run
-            self._post(ProgressMessage(text=f"⚠ Sync-back failed: {exc}"))
-            self.notify(f"Sync-back failed: {exc}", severity="error")
-            return
-        if paths:
-            self.project_names = self._discover_project_names()
-            shown = ", ".join(paths[:5])
-            self._post(ProgressMessage(
-                text=f"Synced {len(paths)} file(s) to projects/ ({shown})"))
-            self.notify(f"Synced {len(paths)} file(s) to projects/")
-
     def _start_status_timer(self) -> None:
         if self._status_timer is None:
             self._status_timer = self.set_interval(1.0, self._tick_status)
@@ -903,7 +872,7 @@ class OperatorConsole(App):
         done = sum(1 for t in self.controller.todos if t.get("status") == "completed")
         try:
             self.query_one(StatusBar).update_status(
-                self.controller.status, self.current_alias, self.sandbox_id, done, len(self.controller.todos),
+                self.controller.status, self.current_alias, self._root_label(), done, len(self.controller.todos),
                 elapsed_s=(time.monotonic() - self._run_started_at) if self._run_started_at else None,
                 error_count=self.controller.tool_error_count,
                 session_tokens=self._session_tokens)
@@ -944,8 +913,7 @@ class OperatorConsole(App):
         Must run after any connection change: submits are blocked while a
         check is missing, so env-only recomputation would ignore a fresh
         /provider connect."""
-        self.preflight_checks = [c for c in check_env(self.env) if c.label == "E2B_API_KEY"] + check_models(
-            self.env, self._connections, self._discovered)
+        self.preflight_checks = check_models(self.env, self._connections, self._discovered)
         self.missing_checks = [c for c in self.preflight_checks if not c.ok]
         self.missing_labels = missing(self.preflight_checks)
         self.missing = self.missing_labels
@@ -1086,15 +1054,6 @@ class OperatorConsole(App):
         await self.controller.cancel()
         self._refresh_status()
         self.notify("Run cancelled")
-
-    def action_connect(self) -> None:
-        if self.sandbox_id:
-            self.connected = True
-            self.notify(f"Connected: {self.sandbox_id}")
-        elif self.demo:
-            self.notify("Demo mode — no sandbox")
-        else:
-            self.notify("Sandbox connects on first Run (Ctrl+Enter)")
 
     def action_toggle_help(self) -> None:
         self.push_screen(FirstRunScreen())

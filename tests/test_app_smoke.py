@@ -325,14 +325,14 @@ async def test_initial_task_prefills_input():
 
 
 @pytest.mark.asyncio
-async def test_app_applies_agent_started_sandbox_id():
+async def test_app_ignores_agent_started_sandbox_id():
     from console.app import AgentEventMessage
     from console.runner import ScriptedRunner
     app = OperatorConsole(lambda t: ScriptedRunner([]), env=ENV_FULL, session_store=SEEDED_STORE)
     async with app.run_test() as pilot:
         app._apply(AgentEventMessage(AgentStarted("s", "t", "m", sandbox_id="sb-123")))
         await pilot.pause()
-        assert app.sandbox_id == "sb-123"
+        assert getattr(app, "sandbox_id", None) is None  # local mode: no sandbox id tracking
 
 
 @pytest.mark.asyncio

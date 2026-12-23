@@ -102,7 +102,6 @@ async def test_click_tab_switches_and_replays(tmp_path):
         for _ in range(4):
             await pilot.pause()
         assert holder["thread_id"] == "thread-b"
-        assert holder["sandbox_id"] == "sb-b"
         text = history_text(app)
         assert "beta hello" in text and "beta reply" in text
         assert "session-tab-active" in app.query_one("#tab-thread-b").classes

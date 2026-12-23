@@ -10,16 +10,10 @@ from console.events import (
 )
 from console.progress import reset_progress_callback, set_progress_callback
 from console.runner import ApprovalDecision, SessionRunner, _error_kind
-from console.sandbox import SandboxSetupError
 
 
 def _to_agent_error(exc: Exception, stage: str = "factory") -> AgentError:
-    """Map a raised exception to a classified AgentError.
-
-    SandboxSetupError keeps its provisioning stage (kind="setup"); anything
-    else is classified by exception type (sandbox/model/fatal)."""
-    if isinstance(exc, SandboxSetupError):
-        return AgentError(message=exc.message, kind="setup", stage=exc.stage)
+    """Map a raised exception to a classified AgentError via _error_kind."""
     return AgentError(message=str(exc), kind=_error_kind(exc), stage=stage)
 
 

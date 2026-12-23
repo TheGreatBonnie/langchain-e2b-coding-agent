@@ -236,12 +236,11 @@ async def test_finished_summary_reports_tool_errors():
 
 
 @pytest.mark.asyncio
-async def test_setup_failure_is_stage_tagged_and_sets_error_status():
+async def test_factory_failure_is_surfaced_and_sets_error_status():
     from console.app import OperatorConsole
-    from console.sandbox import SandboxSetupError
 
     def factory(task):
-        raise SandboxSetupError("upload_project", "tar exited 2: corrupt archive")
+        raise RuntimeError("tar exited 2: corrupt archive")
 
     app = OperatorConsole(factory, env=ENV, session_store=SEEDED_STORE)
     async with app.run_test(size=(120, 40)) as pilot:
@@ -250,7 +249,6 @@ async def test_setup_failure_is_stage_tagged_and_sets_error_status():
         await pilot.pause()
         await pilot.pause()
         text = history_text(app)
-        assert "Sandbox setup failed (upload_project)" in text
         assert "tar exited 2" in text
         assert app.controller.status == AgentStatus.ERROR
         assert app.controller.last_error == "tar exited 2: corrupt archive"
