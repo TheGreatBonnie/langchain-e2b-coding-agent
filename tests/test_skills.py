@@ -40,13 +40,10 @@ def test_subagent_yaml_attaches_skills_to_tester_and_debugger():
             assert (REPO / "skills" / Path(path).name).is_dir()
 
 
-def test_fallback_specs_carry_skill_attachments():
-    from console.__main__ import _headless_tools_and_subagents
+def test_specs_carry_skill_attachments():
+    from console.__main__ import _tools_and_subagents
 
-    def boom(_name):
-        raise RuntimeError("no api key")
-
-    _tools, specs = _headless_tools_and_subagents(REPO, _importer=boom)
+    _tools, specs = _tools_and_subagents(REPO)
     by_name = {s["name"]: s for s in specs}
     assert by_name["tester"]["skills"] == [f"{REPO}/skills/verification-before-completion"]
     assert by_name["debugger"]["skills"] == [f"{REPO}/skills/systematic-debugging"]

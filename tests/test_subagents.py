@@ -2,8 +2,7 @@
 subagents.yaml. Boundaries are prompt contracts + inherited approval gating:
 FilesystemMiddleware rejects permission rules on execution backends, so the
 specs carry interrupt_on for read-only roles instead of permissions.
-Loaders pass spec keys through; the console fallback loader keeps the roles
-available even when coding_agent itself fails to import."""
+Loaders (console.tools) pass spec keys through."""
 from pathlib import Path
 
 import pytest
@@ -39,14 +38,8 @@ def test_yaml_defines_reliability_roles_with_contracts():
     assert "root cause" in config["debugger"]["system_prompt"].lower()
 
 
-def test_coding_agent_loader_passes_through_permissions(monkeypatch, tmp_path):
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setenv("REQUESTY_API_KEY", "test-key")
-    monkeypatch.setenv("REQUESTY_BASE_URL", "https://example.invalid/v1")
-    import sys
-
-    sys.modules.pop("coding_agent", None)
-    import coding_agent as ca
+def test_console_loader_passes_through_permissions(tmp_path):
+    import console.tools as ct
 
     cfg = tmp_path / "subs.yaml"
     cfg.write_text(
@@ -62,40 +55,34 @@ def test_coding_agent_loader_passes_through_permissions(monkeypatch, tmp_path):
         "    execute: true\n"
         "  skills: ['/home/user/skills/planning']\n"
     )
-    specs = ca.load_subagents(cfg)
+    specs = ct.load_subagents(cfg)
     assert len(specs) == 1
     spec = specs[0]
     perm = spec["permissions"][0]
     assert perm.mode == "deny" and perm.operations == ["write"]
     assert spec["interrupt_on"] == {"execute": True}
     assert spec["skills"] == ["/home/user/skills/planning"]
-    assert spec["tools"] == [ca.web_search]
+    assert spec["tools"] == [ct.web_search]
 
 
-def test_console_fallback_loader_when_coding_agent_import_fails():
-    from console.__main__ import _headless_tools_and_subagents
+def test_console_loader_loads_all_roles_including_researcher():
+    from console.__main__ import _tools_and_subagents
+    from console.tools import web_search
 
-    def boom(_name):
-        raise RuntimeError("no api key")
-
-    tools, specs = _headless_tools_and_subagents(REPO, _importer=boom)
-    assert tools == []
+    tools, specs = _tools_and_subagents(REPO)
+    assert tools == [web_search]
     names = {s["name"] for s in specs}
-    assert ROLES <= names
-    assert "researcher" not in names  # needs the web_search callable: dropped
+    assert ROLES | {"researcher"} <= names
     by_name = {s["name"]: s for s in specs}
     assert by_name["planner"]["interrupt_on"]["execute"] is True
     assert by_name["reviewer"]["interrupt_on"]["edit_file"] is True
 
 
-def test_real_runner_receives_fallback_specs_with_permissions(monkeypatch):
-    from console.__main__ import _headless_tools_and_subagents
+def test_real_runner_receives_specs_with_permissions(monkeypatch):
+    from console.__main__ import _tools_and_subagents
     from console.runner import RealRunner
 
-    def boom(_name):
-        raise RuntimeError("no api key")
-
-    _tools, specs = _headless_tools_and_subagents(REPO, _importer=boom)
+    _tools, specs = _tools_and_subagents(REPO)
     captured = {}
 
     def fake_create_deep_agent(**kwargs):

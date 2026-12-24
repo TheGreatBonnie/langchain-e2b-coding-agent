@@ -1,6 +1,5 @@
 """Entry point: python -m console [--demo] "<task>"."""
 import argparse
-import importlib
 import logging
 import os
 from pathlib import Path
@@ -40,66 +39,17 @@ def _localize_skill_paths(specs, base):
         ]
 
 
-def _fallback_subagent_specs(config_path: Path) -> list[dict]:
-    """Parse subagents.yaml console-side when coding_agent can't be imported.
+def _tools_and_subagents(base):
+    """Load web_search + subagent specs via console.tools; never fatal."""
+    from console.tools import load_subagents, web_search
 
-    Specs whose declared tools can't be resolved here (researcher needs the
-    web_search callable from coding_agent) are dropped; tool-less reliability
-    roles (planner/tester/reviewer/debugger) still load with their enforced
-    permissions converted to FilesystemPermission rules. Never raises."""
     try:
-        import yaml
-        from deepagents.middleware.filesystem import FilesystemPermission
-
-        config_path = Path(config_path)
-        if not config_path.exists():
-            return []
-        config = yaml.safe_load(config_path.read_text()) or {}
-        specs = []
-        for name, spec in config.items():
-            declared = spec.get("tools") or []
-            if declared:
-                continue  # unresolved callables: skip (e.g. researcher)
-            entry = {
-                "name": name,
-                "description": spec.get("description", ""),
-                "system_prompt": spec.get("system_prompt", ""),
-                "tools": [],
-            }
-            if "permissions" in spec:
-                entry["permissions"] = [
-                    FilesystemPermission(
-                        operations=list(r.get("operations") or []),
-                        paths=list(r.get("paths") or []),
-                        mode=r.get("mode", "allow"),
-                    )
-                    for r in spec["permissions"]
-                ]
-            if "interrupt_on" in spec:
-                entry["interrupt_on"] = spec["interrupt_on"]
-            if "skills" in spec:
-                entry["skills"] = spec["skills"]
-            if "model" in spec:
-                entry["model"] = spec["model"]
-            specs.append(entry)
-        _localize_skill_paths(specs, config_path.resolve().parent)
-        return specs
-    except Exception:  # noqa: BLE001 - fallback must never be fatal
-        return []
-
-
-def _headless_tools_and_subagents(base, _importer=None, importer=None, import_module=None):
-    """Load web_search/subagents from coding_agent if available; never fatal."""
-    try:
-        importer = _importer or importer or import_module or importlib.import_module
-        ca = importer("coding_agent")
-        tools = [ca.web_search]
-        subagents = ca.load_subagents(Path(base) / "subagents.yaml")
-        _localize_skill_paths(subagents, base)
-        return tools, subagents
-    except Exception as exc:  # noqa: BLE001 - degrade gracefully without OpenRouter etc.
-        logging.warning("coding_agent headless helpers unavailable, continuing without them: %s", exc)
-        return [], _fallback_subagent_specs(Path(base) / "subagents.yaml")
+        subagents = load_subagents(Path(base) / "subagents.yaml")
+    except Exception as exc:  # noqa: BLE001 - degrade gracefully
+        logging.warning("subagent loading failed, continuing without: %s", exc)
+        subagents = []
+    _localize_skill_paths(subagents, base)
+    return [web_search], subagents
 
 
 def _work_root(project_name, base, cwd=None):
@@ -226,7 +176,7 @@ def _real_runner(task: str, alias: str, *, root, holder=None, saver=None, store=
     model = build_chat_model(resolve(alias, env, connections, discovered), env)
     backend = _local_backend(root)
     base = Path(__file__).resolve().parent.parent
-    tools, subagents = _headless_tools_and_subagents(base)
+    tools, subagents = _tools_and_subagents(base)
     permissions = None
     try:
         from console.permissions import load_rules
