@@ -59,11 +59,11 @@ backend: Optional[E2BBackend] = None
 
 # The LLM that drives the coding agent
 model = ChatOpenRouter(model="nvidia/nemotron-3-ultra-550b-a55b:free")
-# llm = ChatOpenAI(
-#     openai_api_key=getenv("REQUESTY_API_KEY"),
-#     openai_api_base=getenv("https://router.requesty.ai/v1"),
-#     model_name="tensorx/deepseek-v4-flash",
-# )
+llm = ChatOpenAI(
+    openai_api_key=getenv("REQUESTY_API_KEY"),
+    openai_api_base=getenv("REQUESTY_BASE_URL"),
+    model_name="tensorx/deepseek-v4-flash",
+)
 
 # ── Configuration Constants ─────────────────────────────
 
@@ -281,7 +281,7 @@ def create_coding_agent():
     through the FilesystemMiddleware.
     """
     return create_deep_agent(
-        model=model,
+        model=llm,
         # AGENTS.md is injected as a system-prompt memory
         memory=[f"{REMOTE_CONFIG}/AGENTS.md"],
         # Every .md file under skills/ is loaded as a skill
