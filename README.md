@@ -327,17 +327,13 @@ filesystem tools are granted by middleware to every subagent regardless of
 the `tools:` list, so express boundaries with `interrupt_on` gating and
 prompt contracts (`permissions:` rules are not supported upstream on
 execution backends); `tools:` entries must resolve in
-`coding_agent.load_subagents`' tool map (currently `web_search`).
+`console.tools.load_subagents`' tool map (currently `web_search`).
 
 ### Extend tools
 
 Filesystem/shell tools come from the local backend automatically. Custom
-host-side tools (like `web_search`) are defined in `coding_agent.py` and
-loaded by the console through a guarded import — if that import fails
-(e.g. a missing API key for the headless entry point's client), the console
-degrades gracefully: the reliability subagents still load via the fallback
-YAML parser, but `web_search` and the `researcher` subagent are unavailable
-for that launch.
+host-side tools (like `web_search` in `console/tools.py`) are plain
+LangChain `@tool` callables wired into subagent specs by name.
 
 ---
 
@@ -358,8 +354,6 @@ for that launch.
 │   ├── commands.py          # Slash-command registry + parsing + suggestions
 │   ├── widgets/             # Chat, plan, tabs, pickers, approval, home
 │   └── __main__.py          # Entry point: local backend, --project/--continue
-├── coding_agent.py          # Legacy headless entry point (see below)
-├── agent_display.py         # Rich renderer for the headless entry point
 ├── AGENTS.md                # Agent system prompt and workflow definition
 ├── subagents.yaml           # planner / tester / reviewer / debugger / researcher
 ├── skills/                  # planning, code-review, systematic-debugging,
@@ -408,11 +402,3 @@ Sample projects under `projects/` carry their own test suites — run them
 from inside each project directory. Controller/agent changes are covered by
 pilot tests (Textual `run_test`) plus fake-graph unit tests; live model
 paths require real provider API keys (env or `/provider`).
-
-## Headless CLI (legacy)
-
-`uv run python coding_agent.py "Build a data pipeline"` still works as a
-one-shot Rich-rendered run using the model configured at the top of that
-file. It creates an E2B sandbox, downloads project files at the end, and
-terminates the sandbox. The operator console is the actively developed
-interface; new features (sessions, approvals UI, autosuggest) land there.

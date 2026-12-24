@@ -12,7 +12,7 @@ from collections.abc import Callable
 from contextvars import ContextVar
 
 _progress_cb: ContextVar[Callable[[str], None] | None] = ContextVar(
-    "coding_agent_progress_cb", default=None)
+    "console_progress_cb", default=None)
 
 
 def set_progress_callback(cb: Callable[[str], None] | None):
